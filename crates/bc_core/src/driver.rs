@@ -52,7 +52,7 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 
 /// Source name used in syntax diagnostics for standard input, as in GNU bc.
-pub const STDIN_SOURCE: &str = "(standard_in)";
+pub const STDIN_SOURCE: &[u8] = b"(standard_in)";
 
 /// Diagnostic for an input unit longer than `BC_UNIT_MAX` (`docs/COMPATIBILITY.md` §2).
 pub const UNIT_TOO_LONG: &str = "input unit too long";
@@ -215,17 +215,17 @@ impl Evaluator {
 
     /// Writes `<source> <line>: ` for line `line` of a unit that starts at line `first` (the
     /// specification's `at_line`).
-    fn write_at_line(&mut self, source: &str, first: usize, line: usize)
+    fn write_at_line(&mut self, source: &[u8], first: usize, line: usize)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
             same_but_err(*old(self), *final(self)),
-            err_log(&final(self).stderr_writer) == err_log(&old(self).stderr_writer).add(at_line(source.spec_bytes(), first as u64, line as u64)),
+            err_log(&final(self).stderr_writer) == err_log(&old(self).stderr_writer).add(at_line(source@, first as u64, line as u64)),
     {
         let ghost log0 = err_log(&self.stderr_writer);
         let ghost e0 = *self;
-        self.stderr_writer.write_bytes(source.as_bytes());
+        self.stderr_writer.write_bytes(source);
         let sp: [u8; 1] = [32];
         self.stderr_writer.write_bytes(&sp);
         let f = first as u64;
@@ -239,7 +239,7 @@ impl Evaluator {
         proof {
             assert(sp@ =~= seq![32u8]);
             assert(sep@ =~= seq![58u8, 32]);
-            assert(err_log(&self.stderr_writer) =~= log0.add(at_line(source.spec_bytes(), first as u64, line as u64)));
+            assert(err_log(&self.stderr_writer) =~= log0.add(at_line(source@, first as u64, line as u64)));
             lemma_inv_frame(e0, *self);
         }
     }
@@ -248,18 +248,18 @@ impl Evaluator {
     /// `ext_diags`), with GNU bc's prefixes.
     #[allow(clippy::ptr_arg, reason = "the specification relates the list to the unit")]
     #[allow(clippy::redundant_as_str, reason = "Verus specifies str::as_bytes and String::as_str, not String::as_bytes")]
-    fn write_ext_diags(&mut self, ext: &Vec<(usize, String)>, source: &str, first: usize, reject: bool, Ghost(sext): Ghost<SpecExt>)
+    fn write_ext_diags(&mut self, ext: &Vec<(usize, String)>, source: &[u8], first: usize, reject: bool, Ghost(sext): Ghost<SpecExt>)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
             same_but_err(*old(self), *final(self)),
             r_ext(ext@, sext) ==> err_log(&final(self).stderr_writer)
-                == err_log(&old(self).stderr_writer).add(ext_diags(sext, source.spec_bytes(), first as u64, reject)),
+                == err_log(&old(self).stderr_writer).add(ext_diags(sext, source@, first as u64, reject)),
     {
         let ghost log0 = err_log(&self.stderr_writer);
         let ghost hyp = r_ext(ext@, sext);
-        let ghost src = source.spec_bytes();
+        let ghost src = source@;
         let error: [u8; 7] = [69, 114, 114, 111, 114, 58, 32];
         let warning: [u8; 10] = [40, 87, 97, 114, 110, 105, 110, 103, 41, 32];
         let nl: [u8; 1] = [10];
@@ -276,7 +276,7 @@ impl Evaluator {
                 same_but_err(*old(self), *self),
                 i <= ext.len(),
                 hyp == r_ext(ext@, sext),
-                src == source.spec_bytes(),
+                src == source@,
                 error@ == seq![69u8, 114, 114, 111, 114, 58, 32],
                 warning@ == seq![40u8, 87, 97, 114, 110, 105, 110, 103, 41, 32],
                 nl@ == seq![10u8],
@@ -325,14 +325,14 @@ impl Evaluator {
     /// Writes the diagnostic `<source> <line>: <message>` of a syntax error.
     #[allow(clippy::ptr_arg, reason = "the specification relates the message to the String")]
     #[allow(clippy::redundant_as_str, reason = "Verus specifies str::as_bytes and String::as_str, not String::as_bytes")]
-    fn write_syntax_diag(&mut self, source: &str, first: usize, line: usize, message: &String)
+    fn write_syntax_diag(&mut self, source: &[u8], first: usize, line: usize, message: &String)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
             same_but_err(*old(self), *final(self)),
             err_log(&final(self).stderr_writer) == err_log(&old(self).stderr_writer)
-                .add(at_line(source.spec_bytes(), first as u64, line as u64)).add(text_view(*message)).push(10u8),
+                .add(at_line(source@, first as u64, line as u64)).add(text_view(*message)).push(10u8),
     {
         let ghost log0 = err_log(&self.stderr_writer);
         self.write_at_line(source, first, line);
@@ -341,7 +341,7 @@ impl Evaluator {
         self.stderr_writer.write_bytes(&nl);
         proof {
             assert(nl@ =~= seq![10u8]);
-            assert(err_log(&self.stderr_writer) =~= log0.add(at_line(source.spec_bytes(), first as u64, line as u64)).add(text_view(*message)).push(10u8));
+            assert(err_log(&self.stderr_writer) =~= log0.add(at_line(source@, first as u64, line as u64)).add(text_view(*message)).push(10u8));
             lemma_inv_frame(*old(self), *self);
         }
     }
@@ -356,17 +356,17 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "three of them are the Ghost arguments of the refinement proof"
     )]
-    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &str, first_line: usize, policy: ExtensionPolicy, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: UnitOutcome)
+    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &[u8], first_line: usize, policy: ExtensionPolicy, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: UnitOutcome)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
             (r_top(*old(self), rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && r_parsed(parsed, ext@, code, p))
-                ==> r_outcome(r, *final(self), rs, run_parse_result(opts, rs, source.spec_bytes(), first_line as u64, p)),
+                ==> r_outcome(r, *final(self), rs, run_parse_result(opts, rs, source@, first_line as u64, p)),
     {
         let ghost hyp = r_top(*self, rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && r_parsed(parsed, ext@, code, p);
         let ghost first = first_line as u64;
-        let ghost src = source.spec_bytes();
+        let ghost src = source@;
         let ghost rs2 = run_parse_result(opts, rs, src, first, p);
         let ghost st0 = with_call(with_depth(rs.st, 0), rs.st.calls, false, rs.st.inv_ibase);
         let ghost e_old = *self;
@@ -488,14 +488,14 @@ impl Evaluator {
     /// A nesting limit that leaves no room to count is not a limit at all, and is lowered to one
     /// that is still out of reach.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &str, first_line: usize, policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: UnitOutcome)
+    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &[u8], first_line: usize, policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: UnitOutcome)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
             (r_top(*old(self), rs.st) && r_settings(policy, limit, opts) && u.line == first_line as u64 && u.text == unit@
                 && limit < usize::MAX - 2)
-                ==> r_outcome(r, *final(self), rs, spec_run_unit(opts, rs, source.spec_bytes(), u)),
+                ==> r_outcome(r, *final(self), rs, spec_run_unit(opts, rs, source@, u)),
     {
         if !verified_unit_within_limit(unit.len()) {
             let ghost e0 = PState { cur: 0usize, depth: 0u64, last_line: 1u64, loop_depth: 0u64, in_function: false, ext: seq![], nodes: bc_spec::eval::arena_empty() };
@@ -506,7 +506,7 @@ impl Evaluator {
             let r = self.run_parsed(too_long, &none, Code { nodes: Vec::new() }, source, first_line, policy, Ghost(opts), Ghost(rs), Ghost(p));
             proof {
                 let st0 = with_call(with_depth(rs.st, 0u64), rs.st.calls, false, rs.st.inv_ibase);
-                let src = source.spec_bytes();
+                let src = source@;
                 assert(ext_diags(e0.ext, src, first_line as u64, opts.reject_extensions) == Seq::<u8>::empty());
                 assert(st0.err.s.add(Seq::<u8>::empty()) =~= st0.err.s);
                 assert(bytes_add(st0.err, Seq::<u8>::empty()) == st0.err);
@@ -555,6 +555,25 @@ impl RunSummary {
                 true
             },
         }
+    }
+
+    /// Adds the summary of a later input (`bc_clone` runs its files and then standard input):
+    /// the failures are added (at most `usize::MAX`), and `quit` is recorded. Returns `true`
+    /// when processing must stop, that is when that input ended with `quit`.
+    pub fn absorb(&mut self, later: RunSummary) -> (stop: bool)
+        ensures
+            stop == later.quit,
+            final(self).quit == (old(self).quit || later.quit),
+            final(self).errors == (if old(self).errors + later.errors <= usize::MAX {
+                (old(self).errors + later.errors) as usize } else { usize::MAX }),
+    {
+        if later.errors <= usize::MAX - self.errors {
+            self.errors += later.errors;
+        } else {
+            self.errors = usize::MAX;
+        }
+        self.quit = self.quit || later.quit;
+        later.quit
     }
 }
 
@@ -1027,28 +1046,28 @@ pub(crate) open spec fn r_step(r: Option<UnitOutcome>, e0: Evaluator, e: Evaluat
 
 impl Evaluator {
     /// `run_next_unit`: one step of the specification's `run_units` on the units not yet run.
-    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &str, policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
         requires
             old(self).inv(),
             old(units).inv(),
         ensures
             final(self).inv(),
             final(units).inv(),
-            r_step(r, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, opts, rs, source.spec_bytes()),
+            r_step(r, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, opts, rs, source@),
     {
         self.run_next_unit_ref(units.text.as_slice(), &mut units.cur, source, policy, limit, Ghost(opts), Ghost(rs))
     }
 
     /// One step of the specification's `run_units` on the units of `text` not yet split off.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &str, policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
         requires
             old(self).inv(),
             old(cur).inv(text@),
         ensures
             final(self).inv(),
             final(cur).inv(text@),
-            r_step(r, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, opts, rs, source.spec_bytes()),
+            r_step(r, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, opts, rs, source@),
     {
         let ghost rest0 = cur.rest(text@);
         match cur.next_unit_ref(text) {
@@ -1066,15 +1085,15 @@ impl Evaluator {
 
     /// `run_source`: the refinement theorem of one input. The error count is related only as far
     /// as it matters for the exit status, because the specification's count saturates.
-    pub(crate) fn run_source_ref(&mut self, text: &[u8], source: &str, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
+    pub(crate) fn run_source_ref(&mut self, text: &[u8], source: &[u8], Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
         requires
             old(self).inv(),
             text@.len() < usize::MAX - 2,
         ensures
             final(self).inv(),
-            r_source(r, *old(self), *final(self), opts, rs, source.spec_bytes(), text@),
+            r_source(r, *old(self), *final(self), opts, rs, source@, text@),
     {
-        let ghost src = source.spec_bytes();
+        let ghost src = source@;
         let ghost goal = run_units(opts, rs, src, split_units(text@));
         let ghost hyp = r_source_pre(*self, opts, rs);
         let mut units = UnitCursor::new();
@@ -1091,7 +1110,7 @@ impl Evaluator {
                 !summary.quit,
                 hyp == r_source_pre(*old(self), opts, rs),
                 goal == run_units(opts, rs, src, split_units(text@)),
-                src == source.spec_bytes(),
+                src == source@,
                 hyp ==> r_settings(policy, limit, opts) && limit < usize::MAX - 2,
                 done ==> units.rest(text@).len() == 0,
                 (hyp && !goal.not_modeled) ==> r_top(*self, cur.st) && !cur.quit && !cur.not_modeled
@@ -1382,6 +1401,54 @@ mod tests {
         };
         assert!(!full.record(UnitOutcome::Failed));
         assert_eq!(full.errors, usize::MAX);
+    }
+
+    #[test]
+    fn a_summary_absorbs_later_inputs() {
+        let mut s = RunSummary {
+            errors: 2,
+            quit: false,
+        };
+        assert!(!s.absorb(RunSummary {
+            errors: 3,
+            quit: false
+        }));
+        assert_eq!(
+            s,
+            RunSummary {
+                errors: 5,
+                quit: false
+            }
+        );
+        assert!(s.absorb(RunSummary {
+            errors: 0,
+            quit: true
+        }));
+        assert_eq!(
+            s,
+            RunSummary {
+                errors: 5,
+                quit: true
+            }
+        );
+        // A quit already recorded stays, and a later summary without one does not stop.
+        assert!(!s.absorb(RunSummary::default()));
+        assert!(s.quit);
+        // At most `usize::MAX`, also exactly at the boundary.
+        let mut near = RunSummary {
+            errors: usize::MAX - 1,
+            quit: false,
+        };
+        near.absorb(RunSummary {
+            errors: 1,
+            quit: false,
+        });
+        assert_eq!(near.errors, usize::MAX);
+        near.absorb(RunSummary {
+            errors: 2,
+            quit: false,
+        });
+        assert_eq!(near.errors, usize::MAX);
     }
 
     /// Texts whose units are split in every way the accumulator can: continuations (also after

@@ -16,8 +16,8 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 285 | 80 | 55 | 0 | 24 | 0 | 0 | 365 | 16 | 0 |
-| `bc_clone` | product | 0 | 0 | 0 | 0 | 12 | 5 | 0 | 0 | 0 | 0 |
+| `bc_core` | engine | 288 | 80 | 55 | 0 | 25 | 0 | 0 | 365 | 16 | 0 |
+| `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 20 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
@@ -44,6 +44,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `eval::trusted_io::ErrWriter::flush` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
 | `eval::trusted_io::ErrWriter::new` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `stream_wrappers_pass_exactly_their_bytes` | dyn |
 | `eval::trusted_io::ErrWriter::write_fmt` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | fmt |
+| `eval::trusted_io::ErrWriter::write_raw` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
 | `eval::trusted_io::ErrWriter::write_str` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | fmt |
 | `eval::trusted_io::WrappedStdout::flush` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
 | `eval::trusted_io::WrappedStdout::new` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `stream_wrappers_pass_exactly_their_bytes` | dyn |
@@ -62,22 +63,24 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Function | File | Tier | Covered by | Why |
 |---|---|---|---|---|
+| `IoWriter::check` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io |
 | `IoWriter::flush` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io, trait |
 | `IoWriter::new` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io |
 | `IoWriter::write_bytes` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io, trait |
 | `IoWriter::write_str` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io, trait |
+| `WriteStatus::failed` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io |
+| `WriteStatus::message` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io, fmt |
+| `WriteStatus::record` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io |
 | `create_evaluator` | `crates/bc_cli/src/main.rs` | Miri | `test_run_repl_interactive` | dyn, io |
-| `handle_ctrlc_signal` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | signal |
 | `install_panic_hook` | `crates/bc_cli/src/main.rs` | Miri | `test_internal_panic_is_reported_and_counted` | dyn |
-| `main` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io |
+| `main` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io, signal |
 | `panic_message` | `crates/bc_cli/src/main.rs` | Miri | `test_internal_panic_is_reported_and_counted` | dyn |
-| `run_app` | `crates/bc_cli/src/main.rs` | Miri | `test_run_app`, `test_option_syntax_follows_xbd_12_2` | string, io, fmt |
-| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_repl_errors`, `test_run_repl_ctrlc_read_line` | io, signal |
+| `run_app` | `crates/bc_cli/src/main.rs` | Miri | `test_run_app`, `test_option_syntax_follows_xbd_12_2`, `test_arguments_that_are_not_utf8` | string, io, fmt |
+| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_repl_errors`, `test_output_that_cannot_be_written_stops_after_its_unit` | io |
 | `run_non_interactive_block` | `crates/bc_cli/src/main.rs` | Miri | `test_non_interactive_block_errors`, `test_internal_panic_skips_only_its_own_unit` | dyn, io |
 | `run_on_stdio` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io |
 | `run_unit_guarded` | `crates/bc_cli/src/main.rs` | Miri | `via run_non_interactive_block` | dyn, fmt |
 | `run_with_engine_stack` | `crates/bc_cli/src/main.rs` | Miri | `test_run_with_engine_stack_falls_back_to_this_thread` | io |
-| `setup_ctrlc_handler` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | signal |
 | `spawn_engine` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io |
 
 ### `bc_c_api`

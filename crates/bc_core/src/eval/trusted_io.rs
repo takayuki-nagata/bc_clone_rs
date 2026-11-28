@@ -159,6 +159,13 @@ impl ErrWriter {
         self.writer.flush()
     }
 
+    /// Writes bytes, which need not be UTF-8, unchanged (a front end's diagnostic that names a
+    /// file whose name is not UTF-8).
+    // coverage: miri(front_end_methods_reach_the_writer); why: dyn
+    pub fn write_raw(&mut self, b: &[u8]) -> core::fmt::Result {
+        self.writer.write_bytes(b)
+    }
+
     /// Writes formatted text, so that `writeln!(evaluator.stderr_writer, ...)` works without
     /// importing `fmt::Write`.
     // coverage: miri(front_end_methods_reach_the_writer); why: fmt
@@ -247,8 +254,9 @@ mod tests {
         let mut err = ErrWriter::new(Box::new(rec.clone()));
         assert!(err.write_fmt(format_args!("x={}", 1)).is_ok());
         assert!(FmtWrite::write_str(&mut err, ";").is_ok());
+        assert!(err.write_raw(b"f\xff").is_ok());
         assert!(err.flush().is_ok());
-        assert_eq!(seen(&rec), (b"x=1;".to_vec(), 1));
+        assert_eq!(seen(&rec), (b"x=1;f\xff".to_vec(), 1));
     }
 
     #[test]

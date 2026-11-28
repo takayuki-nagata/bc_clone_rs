@@ -72,7 +72,7 @@ fn test_emptied_public_scope_stacks_do_not_panic() {
     eval.arrays.insert("b".to_string(), Vec::new());
     let summary = eval.run_source(
         b"x; a[0]; x += 2; x; a[1] = 3; a[1]\ndefine f(c[]) {\nreturn (c[0])\n}\nf(b[])\n",
-        "(test)",
+        b"(test)",
     );
     assert_eq!(summary.errors, 0);
     let out = String::from_utf8(stdout_buf.lock().unwrap().clone()).unwrap();
@@ -1152,7 +1152,7 @@ fn test_names_first_seen_as_parameters_or_autos_stay_usable() {
     let src = "define f(p, q[]) {\nauto r, s[]\nr = p; s[0] = q[0]\nreturn (r + s[0])\n}\n\
                t[0] = 2; f(1, t[])\n\
                p = 5; q[0] = 6; r++; s[1] = 7; p; q[0]; r; s[1]\n";
-    let summary = ev.run_source(src.as_bytes(), "test");
+    let summary = ev.run_source(src.as_bytes(), b"test");
     assert_eq!(summary.errors, 0);
     let out = String::from_utf8(out.lock().unwrap().clone()).unwrap();
     assert_eq!(out, "3\n0\n5\n6\n1\n7\n");
@@ -1299,7 +1299,7 @@ fn test_deep_recursion_on_a_small_stack() {
                     Box::new(TestWriter { buf: err.clone() }),
                 );
                 ev.max_eval_depth = 1_000_000;
-                let summary = ev.run_source(src.as_bytes(), "(test)");
+                let summary = ev.run_source(src.as_bytes(), b"(test)");
                 let out = String::from_utf8(out.lock().unwrap().clone()).unwrap();
                 let err = String::from_utf8(err.lock().unwrap().clone()).unwrap();
                 (out, err, summary.errors)
@@ -1338,7 +1338,7 @@ fn test_evaluation_limit_stops_recursion() {
     ev.max_eval_depth = 1000;
     let summary = ev.run_source(
         b"define f(n) {\nreturn (f(n + 1))\n}\nf(0)\n1 + 1\n",
-        "(test)",
+        b"(test)",
     );
     assert_eq!(summary.errors, 1);
     assert_eq!(
@@ -1368,7 +1368,7 @@ fn test_evaluation_limit_counts_every_level() {
         let parens = format!("{}1{}\n", "(".repeat(k), ")".repeat(k));
         let negs = format!("{}1\n", "- ".repeat(k));
         let sums = format!("{}1\n", "1+".repeat(k));
-        let summary = ev.run_source(format!("{parens}{negs}{sums}").as_bytes(), "(test)");
+        let summary = ev.run_source(format!("{parens}{negs}{sums}").as_bytes(), b"(test)");
         // The levels are the statement, `k` operators and the number: within the limit while
         // they number fewer than 12. The fast path takes the shallower ones.
         let fails = |levels: usize| usize::from(levels >= 12);

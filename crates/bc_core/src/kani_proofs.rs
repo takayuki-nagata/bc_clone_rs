@@ -322,6 +322,50 @@ fn proof_verified_cli_is_interactive() {
     );
 }
 
+/// `verified_cli_option_letter_len` stays within the argument, is 0 exactly past its end, and
+/// takes a lone byte for every ASCII byte and every byte that starts no UTF-8 sequence.
+#[kani::proof]
+fn proof_verified_cli_option_letter_len() {
+    let buf: [u8; 6] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 6);
+    let arg = &buf[..len];
+    let pos: usize = kani::any();
+    let n = verified_cli_option_letter_len(arg, pos);
+    if pos >= len {
+        assert_eq!(n, 0);
+    } else {
+        assert!((1..=4).contains(&n));
+        assert!(pos + n <= len);
+        if arg[pos] < 0x80 || arg[pos] >= 0xf5 || (0x80..0xc2).contains(&arg[pos]) {
+            assert_eq!(n, 1);
+        }
+        // A two-byte sequence is one letter.
+        if (0xc2..=0xdf).contains(&arg[pos])
+            && pos + 1 < len
+            && (0x80..=0xbf).contains(&arg[pos + 1])
+        {
+            assert_eq!(n, 2);
+        }
+        // A longer letter starts with a lead byte and continues with continuation bytes.
+        if n > 1 {
+            assert!((0xc2..=0xf4).contains(&arg[pos]));
+            assert!((0x80..=0xbf).contains(&arg[pos + 1]));
+            assert!(n < 3 || (0x80..=0xbf).contains(&arg[pos + 2]));
+            assert!(n < 4 || (0x80..=0xbf).contains(&arg[pos + 3]));
+        }
+    }
+}
+
+/// `verified_cli_exit_status` is 0 exactly when nothing failed, and 1 otherwise.
+#[kani::proof]
+fn proof_verified_cli_exit_status() {
+    let errors: usize = kani::any();
+    let write_failed: bool = kani::any();
+    let status = verified_cli_exit_status(errors, write_failed);
+    assert_eq!(status, if errors == 0 && !write_failed { 0 } else { 1 });
+}
+
 /// `verified_qemu_test_exit_code` writes the passing value exactly when every self-test passed.
 #[kani::proof]
 fn proof_verified_qemu_test_exit_code() {
@@ -391,6 +435,26 @@ fn proof_run_summary_record() {
             assert_eq!(after.errors, before.errors);
         }
     }
+}
+
+/// `RunSummary::absorb` adds the failures without overflow, records `quit`, and stops exactly
+/// when the later input ended with `quit`, for every pair of summaries.
+#[kani::proof]
+fn proof_run_summary_absorb() {
+    use crate::RunSummary;
+    let before = RunSummary {
+        errors: kani::any(),
+        quit: kani::any(),
+    };
+    let later = RunSummary {
+        errors: kani::any(),
+        quit: kani::any(),
+    };
+    let mut after = before;
+    let stop = after.absorb(later);
+    assert_eq!(stop, later.quit);
+    assert_eq!(after.quit, before.quit || later.quit);
+    assert_eq!(after.errors, before.errors.saturating_add(later.errors));
 }
 
 /// `verified_cli_parse_options` over symbolic command lines of up to 5 entries, against a

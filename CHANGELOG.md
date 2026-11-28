@@ -9,6 +9,21 @@ value truncated toward zero at `scale`. The lexer, the parser and the unit split
 themselves are not proved. AGENTS.md lists what the proofs assume.
 
 ### Changed
+- **`bc_clone` reads its arguments as bytes.** A file name or an option that is not UTF-8 made
+  it panic (status 101). Such a file is now opened and named byte for byte in diagnostics, and
+  such an option letter is reported as that raw byte, as GNU's `getopt` does
+  (`docs/COMPATIBILITY.md` §3.1).
+- **An interrupt ends `bc_clone` by the signal.** SIGINT printed `(interrupt) Exiting bc.` and
+  exited with status 0, even after errors. It now keeps its default action, as POSIX specifies
+  for `bc`: the process ends by SIGINT without a message (a shell reports 130), as GNU `bc`
+  does outside its REPL. The `ctrlc` dependency is removed.
+- **Output that cannot be written makes the status 1.** A failed write to standard output
+  (`>/dev/full`) was ignored, with status 0. `bc_clone` now finishes the unit, processes
+  nothing further, reports `bc: cannot write standard output: <reason>` once, and exits with
+  status 1; so does `-v` when its line cannot be written. On Unix, SIGPIPE has its default action again, so `bc_clone f | head -1` ends when
+  `head` does; it used to run on, ignoring the closed pipe, until its input ended (forever for
+  `while (1) 1`). A closed standard output (`>&-`) is still not detected
+  (`docs/COMPATIBILITY.md` §3.1).
 - **The serial REPLs of Zephyr and the M5Stamp C3 start with `scale` 20.** They always load the
   math library, but `scale` started at 0, so `4*a(1)` printed `0`; they now start as `bc -l`
   does (`docs/COMPATIBILITY.md` §1.1).
@@ -283,6 +298,11 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   (`scripts/check_version_line.sh`).
 
 ### API changes (`bc_core`)
+- The name of an input (`source` of `Evaluator::run_unit`, `run_source` and `run_next_unit`,
+  and `STDIN_SOURCE`) is bytes (`&[u8]`), as the input is, so that a file name need not be
+  UTF-8. `ErrWriter::write_raw` writes bytes to the diagnostic stream, and
+  `RunSummary::absorb` adds the summary of a later input. The new kernels
+  `verified_cli_option_letter_len` and `verified_cli_exit_status` are public.
 - `BinOp::from_symbol` and `AssignOp::from_symbol` are removed, and `RelOp::from_symbol` exists only
   in tests: the parser reads the operator from the token's bytes.
 - `BcError::Syntax` no longer has the debug-only field `detail`, and `BcError::syntax` takes only

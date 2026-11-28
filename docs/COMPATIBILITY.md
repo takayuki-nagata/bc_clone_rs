@@ -143,9 +143,30 @@ process may abort, as GNU `bc` does.
   them (the C API reads its code string the same way). Inside a string, the bytes are printed
   unchanged, as in GNU. Outside a string, an invalid byte is an illegal character
   (`illegal character: \377`, §3.2) and processing continues with the next input unit.
+  Command-line arguments are bytes too: a file whose name is not UTF-8 is opened, and its name
+  is written byte for byte in diagnostics; an option letter that is not UTF-8 is reported as
+  that raw byte (as GNU's `getopt` does), and a well-formed non-ASCII letter as itself
+  (`bc: invalid option -- 'é'`).
+- **Output that cannot be written**: when a write to standard output fails (a full disk,
+  `>/dev/full`), `bc_clone` finishes the input unit that wrote it, processes nothing further,
+  writes `bc: cannot write standard output: <reason>` once, and exits with status 1 (so does
+  `-v` when its line cannot be written). A unit
+  that never ends (`while (1) 1`) is not stopped by a failing write. A *closed* standard output
+  (`>&-`) is not detected: Rust's standard library treats it as `/dev/null`. A failure to write
+  a diagnostic is not reported.
+- **Signals**: `bc_clone` installs no handler for SIGINT, so it keeps the disposition it
+  inherited, normally the default action, as POSIX specifies for `bc` (ASYNCHRONOUS EVENTS:
+  Default): an interrupt ends `bc_clone` at once by the signal, in the REPL too, without a
+  message (a shell reports status 130); a background job started with SIGINT ignored keeps
+  ignoring it. On Unix, SIGPIPE is set to its default action, which the Rust runtime would
+  otherwise replace with "ignore" (an ignored SIGPIPE inherited from the parent is not kept), so
+  a closed pipe (`bc_clone f | head -1`) ends `bc_clone` by the signal, even inside a unit that
+  never ends. On Windows, Ctrl-C ends the process with the console's default action.
 - **Exit status**: 0 when all input was processed without any error. 1 when any syntax or runtime
-  error occurred (processing still continues to the end), when an option is invalid, or when a file
-  cannot be opened. Warnings do not change the exit status. `-v` exits with status 0 (§4).
+  error occurred (processing still continues to the end), when an option is invalid, when a file
+  cannot be opened, or when standard output cannot be written. Warnings do not change the exit
+  status. `-v` exits with status 0 (§4). An interrupt or a closed pipe ends the process by the
+  signal, with no exit status of its own.
 
 ### 3.2 Diagnostic formats
 | Kind | Format |
@@ -265,6 +286,8 @@ multi-letter identifiers.
 | Maximum `ibase`, digits | 36; digits `G`–`Z` are accepted | 16 (POSIX); only `0-9A-F` are digits, so `1G` is a syntax error |
 | `BC_SCALE_MAX` | 2 147 483 647 | 1 000 000 000 |
 | Exit status after errors | 0 | 1 (§3.1) |
+| Output that cannot be written (`>/dev/full`) | Ignored, status 0 | Processing stops after the unit, a diagnostic, status 1 (§3.1) |
+| Ctrl-C in the REPL | Prints `(interrupt) Exiting bc.` and exits with status 0 (outside the REPL, GNU too ends by the signal) | Ends by the signal, without a message (SIGINT's default action, §3.1) |
 | `sqrt` of an exact value | `sqrt(1.000)` prints `1` | `1.0000` at `scale=4`, as POSIX's scale rule requires |
 | `return ()` | Syntax error | Returns 0, as POSIX's grammar allows |
 | A name repeated in the parameter and `auto` lists | Syntax error (`duplicate parameter names`, …) | Accepted (§3.3) |

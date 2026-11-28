@@ -610,8 +610,77 @@ impl WriteHelper for std::path::PathBuf {
     }
 }
 
+/// Starts `bc_clone` with SIGINT at its default action, whatever the test runner inherited (a
+/// background job of a non-interactive shell starts with SIGINT ignored).
+#[cfg(unix)]
+fn spawn_with_default_sigint(cmd: &mut Command) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `signal` is async-signal-safe, and the closure touches nothing else.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    cmd.spawn().expect("failed to spawn")
+}
+
+/// Waits at most `secs` seconds for `child`, killing it if it is still running.
+#[cfg(unix)]
+fn wait_at_most(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if let Some(status) = child.try_wait().expect("failed to wait") {
+            return status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("bc_clone did not end within {secs} s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// SIGINT keeps its default action, as POSIX specifies for `bc`: the process ends by the
+/// signal, without a message, even while it reads its input.
+#[cfg(unix)]
 #[test]
 fn test_real_ctrlc_signal() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let bin_path = env!("CARGO_BIN_EXE_bc_clone");
+    let mut child = spawn_with_default_sigint(
+        Command::new(bin_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    // Held open, so that `bc_clone` is still reading when the signal arrives.
+    let stdin = child.stdin.take();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: sends a signal to the child, which has not been reaped yet.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let status = wait_at_most(&mut child, 10);
+    drop(stdin);
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+    assert_eq!(stderr, "");
+}
+
+/// A closed pipe on standard output ends `bc_clone` by SIGPIPE, as it does a C program, even
+/// in the middle of a unit that never ends.
+#[cfg(unix)]
+#[test]
+fn test_closed_pipe_ends_by_sigpipe() {
+    use std::io::{Read, Write};
+    use std::os::unix::process::ExitStatusExt;
     let bin_path = env!("CARGO_BIN_EXE_bc_clone");
     let mut child = Command::new(bin_path)
         .stdin(Stdio::piped())
@@ -619,26 +688,83 @@ fn test_real_ctrlc_signal() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("failed to spawn");
-    // Held until the child exits: `wait_with_output` would close it, and `bc_clone` could then
-    // read end of input and exit before its handler thread runs.
-    let stdin = child.stdin.take();
-
-    // Wait a brief moment to ensure setup_ctrlc_handler has run
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-
-    // Send SIGINT (2) using kill command
-    let pid = child.id();
-    let status = Command::new("kill")
-        .args(["-2", &pid.to_string()])
-        .status()
-        .expect("failed to send SIGINT");
-    assert!(status.success());
-
-    let output = child.wait_with_output().expect("failed to wait");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"while (1) 1\n").unwrap();
     drop(stdin);
-    assert!(output.status.success());
-    let stderr_str = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr_str.contains("(interrupt) Exiting bc."));
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 2];
+    stdout.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"1\n");
+    drop(stdout);
+    let status = wait_at_most(&mut child, 20);
+    assert_eq!(status.signal(), Some(libc::SIGPIPE), "{status:?}");
+}
+
+/// Output that cannot be written (`/dev/full`) stops processing after its unit, is reported
+/// once, and makes the status 1; GNU bc exits with 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_output_to_a_full_device_fails() {
+    let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") else {
+        eprintln!("skipped: no /dev/full");
+        return;
+    };
+    let bin_path = env!("CARGO_BIN_EXE_bc_clone");
+    let mut child = Command::new(bin_path)
+        .stdin(Stdio::piped())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn");
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"1\n1/0\n").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.starts_with("bc: cannot write standard output: ") && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+}
+
+/// A file name that is not UTF-8 is opened, and named byte for byte in the diagnostics, as
+/// GNU bc does.
+#[cfg(unix)]
+#[test]
+fn test_file_name_that_is_not_utf8() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let bin_path = env!("CARGO_BIN_EXE_bc_clone");
+    let mut name = format!("bc_clone_it_bytes_{}_", std::process::id()).into_bytes();
+    name.extend_from_slice(b"\xff.bc");
+    let path = std::env::temp_dir().join(std::ffi::OsString::from_vec(name));
+    let name_bytes = path.as_os_str().as_bytes().to_vec();
+
+    let missing = Command::new(bin_path)
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let mut expected = b"bc: cannot open file ".to_vec();
+    expected.extend_from_slice(&name_bytes);
+    expected.push(b'\n');
+    assert_eq!((missing.status.code(), missing.stderr), (Some(1), expected));
+
+    std::fs::write(&path, b"1\n@\n").unwrap();
+    let found = Command::new(bin_path)
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut expected = name_bytes;
+    expected.extend_from_slice(b" 2: illegal character: @\n");
+    assert_eq!(
+        (found.status.code(), found.stdout, found.stderr),
+        (Some(1), b"1\n".to_vec(), expected)
+    );
 }
 
 /// Error recovery per input unit, diagnostics, and exit status (`docs/COMPATIBILITY.md` §3).

@@ -2,19 +2,23 @@
 
 //! CLI entry point, POSIX option parsing, and REPL runner for the bc clone.
 //!
-//! Handles manual option checking, standard TTY/non-TTY execution paths,
-//! Ctrl+C handlers, and mockable I/O streams for 100% automated test coverage.
+//! Handles option checking on the arguments' bytes, the TTY and non-TTY execution paths, the
+//! exit status (a failed write to standard output included), and mockable I/O streams for the
+//! tests. SIGINT, and SIGPIPE on Unix, keep their default action.
 
 use core::fmt::Write as FmtWrite;
+use std::ffi::OsString;
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(any(test, kani))]
 use bc_core::verified_kernels::verified_repl_block_completeness;
 use bc_core::verified_kernels::{
-    CLI_ARG_END_OF_OPTIONS, CLI_ARG_FILE, CLI_ARG_OPT_CLUSTER, CLI_PARSE_ERROR, CLI_PARSE_VERSION,
-    CLI_POLICY_REJECT, CLI_POLICY_WARN, verified_cli_classify_arg,
-    verified_cli_classify_option_char, verified_cli_initial_scale, verified_cli_is_interactive,
+    CLI_ARG_END_OF_OPTIONS, CLI_ARG_FILE, CLI_ARG_OPT_CLUSTER, CLI_ARG_OPT_INVALID,
+    CLI_PARSE_ERROR, CLI_PARSE_VERSION, CLI_POLICY_REJECT, CLI_POLICY_WARN,
+    verified_cli_classify_arg, verified_cli_classify_option_char, verified_cli_exit_status,
+    verified_cli_initial_scale, verified_cli_is_interactive, verified_cli_option_letter_len,
     verified_cli_parse_options,
 };
 use bc_core::{
@@ -22,78 +26,102 @@ use bc_core::{
     UnitAccumulator, UnitOutcome,
 };
 
-/// Adapter converting any `std::io::Write + Send` into a `bc_core::BcWriter`.
+/// The first error of writing to a stream, shared by the stream's [`IoWriter`] and the front
+/// end, which stops after the unit that failed (`docs/COMPATIBILITY.md` §3.1).
+#[derive(Clone, Default)]
+pub struct WriteStatus(Arc<Mutex<Option<std::io::Error>>>);
+
+impl WriteStatus {
+    // coverage: miri(test_output_that_cannot_be_written_stops_after_its_unit); why: io
+    /// Records `error` unless an earlier one is recorded.
+    fn record(&self, error: std::io::Error) {
+        let mut first = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if first.is_none() {
+            *first = Some(error);
+        }
+    }
+
+    // coverage: miri(test_output_that_cannot_be_written_stops_after_its_unit); why: io
+    /// Whether a write has failed.
+    pub fn failed(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    // coverage: miri(test_output_that_cannot_be_written_stops_after_its_unit); why: io, fmt
+    /// The message of the first error, if a write has failed.
+    fn message(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(ToString::to_string)
+    }
+}
+
+/// Adapter converting any `std::io::Write + Send` into a `bc_core::BcWriter`, recording the
+/// first error in its [`WriteStatus`].
 pub struct IoWriter<W: Write + Send> {
     inner: W,
+    status: WriteStatus,
 }
 
 impl<W: Write + Send> IoWriter<W> {
     // coverage: miri(test_io_writer_write_and_flush); why: io
-    /// Creates a new IoWriter wrapping the given Write stream.
-    pub fn new(inner: W) -> Self {
-        Self { inner }
+    /// Creates a new IoWriter wrapping the given Write stream, recording its errors in `status`.
+    pub fn new(inner: W, status: WriteStatus) -> Self {
+        Self { inner, status }
+    }
+
+    // coverage: miri(test_io_writer_write_and_flush); why: io
+    /// Passes the result of a write on, recording its error.
+    fn check(&self, result: std::io::Result<()>) -> core::fmt::Result {
+        result.map_err(|e| {
+            self.status.record(e);
+            core::fmt::Error
+        })
     }
 }
 
 impl<W: Write + Send> FmtWrite for IoWriter<W> {
     // coverage: miri(test_io_writer_write_and_flush); why: io, trait
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        self.inner
-            .write_all(s.as_bytes())
-            .map_err(|_| core::fmt::Error)
+        let result = self.inner.write_all(s.as_bytes());
+        self.check(result)
     }
 }
 
 impl<W: Write + Send> BcWriter for IoWriter<W> {
     // coverage: miri(test_io_writer_write_and_flush); why: io, trait
     fn write_bytes(&mut self, b: &[u8]) -> core::fmt::Result {
-        self.inner.write_all(b).map_err(|_| core::fmt::Error)
+        let result = self.inner.write_all(b);
+        self.check(result)
     }
 
     // coverage: miri(test_io_writer_write_and_flush); why: io, trait
     fn flush(&mut self) -> core::fmt::Result {
-        self.inner.flush().map_err(|_| core::fmt::Error)
+        let result = self.inner.flush();
+        self.check(result)
     }
 }
 
 // coverage: miri(test_run_repl_interactive); why: dyn, io
-/// Helper to construct an Evaluator with std::io::Write streams.
+/// Helper to construct an Evaluator with std::io::Write streams. The errors of writing to
+/// `stdout` are recorded in `out_status`; those of `stderr` are not reported (a diagnostic that
+/// cannot be written cannot be reported either).
 pub fn create_evaluator<O: Write + Send + 'static, E: Write + Send + 'static>(
     math_enabled: bool,
     stdout: O,
     stderr: E,
+    out_status: &WriteStatus,
 ) -> Evaluator {
     Evaluator::new(
         math_enabled,
-        Box::new(IoWriter::new(stdout)),
-        Box::new(IoWriter::new(stderr)),
+        Box::new(IoWriter::new(stdout, out_status.clone())),
+        Box::new(IoWriter::new(stderr, WriteStatus::default())),
     )
-}
-
-/// Global atomic flag indicating if Ctrl+C was pressed.
-pub static CTRL_C_PRESSED: AtomicBool = AtomicBool::new(false);
-
-// coverage: shim(crates/bc_cli/tests/integration_tests.rs); why: signal
-/// Handles the Ctrl+C / SIGINT signal.
-pub fn handle_ctrlc_signal() {
-    CTRL_C_PRESSED.store(true, Ordering::SeqCst);
-    let mut stderr = std::io::stderr();
-    let _ = writeln!(stderr, "(interrupt) Exiting bc.");
-    #[cfg(not(test))]
-    std::process::exit(0);
-}
-
-// coverage: shim(crates/bc_cli/tests/integration_tests.rs); why: signal
-/// Sets up the cross-platform SIGINT / Ctrl+C handler.
-pub fn setup_ctrlc_handler() {
-    #[cfg(not(test))]
-    let _ = ctrlc::set_handler(move || {
-        handle_ctrlc_signal();
-    });
-    #[cfg(test)]
-    {
-        handle_ctrlc_signal();
-    }
 }
 
 /// Counts the number of open braces outside of strings and comments.
@@ -150,13 +178,15 @@ fn run_unit_guarded<T>(
 }
 
 // coverage: miri(test_non_interactive_block_errors, test_internal_panic_skips_only_its_own_unit); why: dyn, io
-/// Processes a complete file or standard-input text, continuing after errors until its end
-/// or `quit` (`docs/COMPATIBILITY.md` §3.1). Each unit is run by the proved
-/// `Evaluator::run_next_unit`, the step of `Evaluator::run_source`, guarded on its own.
+/// Processes a complete file or standard-input text, continuing after errors until its end,
+/// `quit`, or a unit whose output could not be written (`out_status`; `docs/COMPATIBILITY.md`
+/// §3.1). Each unit is run by the proved `Evaluator::run_next_unit`, the step of
+/// `Evaluator::run_source`, guarded on its own.
 pub fn run_non_interactive_block(
     content: Vec<u8>,
-    source: &str,
+    source: &[u8],
     evaluator: &mut Evaluator,
+    out_status: &WriteStatus,
 ) -> RunSummary {
     let mut summary = RunSummary::default();
     let mut units = SourceUnits::new(content);
@@ -165,42 +195,36 @@ pub fn run_non_interactive_block(
         |ev| ev.run_next_unit(&mut units, source),
         Some(UnitOutcome::Failed),
     ) {
-        if summary.record(outcome) {
+        if summary.record(outcome) || out_status.failed() {
             break;
         }
     }
     summary
 }
 
-// coverage: miri(test_run_repl_errors, test_run_repl_ctrlc_read_line); why: io, signal
-/// Runs the interactive REPL, reading and executing one unit at a time.
-pub fn run_interactive_loop<R: BufRead>(mut reader: R, evaluator: &mut Evaluator) -> RunSummary {
+// coverage: miri(test_run_repl_errors, test_output_that_cannot_be_written_stops_after_its_unit); why: io
+/// Runs the interactive REPL, reading and executing one unit at a time, until the end of the
+/// input, `quit`, or a unit whose output could not be written (`out_status`).
+pub fn run_interactive_loop<R: BufRead>(
+    mut reader: R,
+    evaluator: &mut Evaluator,
+    out_status: &WriteStatus,
+) -> RunSummary {
     let mut summary = RunSummary::default();
     let mut acc = UnitAccumulator::new();
 
     loop {
-        if CTRL_C_PRESSED.swap(false, Ordering::SeqCst) {
-            let _ = writeln!(evaluator.stderr_writer());
-            acc.clear();
-            continue;
-        }
-
         let mut bytes = Vec::new();
         match reader.read_until(b'\n', &mut bytes) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if CTRL_C_PRESSED.swap(false, Ordering::SeqCst) {
-            acc.clear();
-            continue;
-        }
-
         if let Some((unit, first_line)) = acc.push_line(&bytes)
-            && summary.record(run_unit_guarded(
+            && (summary.record(run_unit_guarded(
                 evaluator,
                 |ev| ev.run_unit(&unit, STDIN_SOURCE, first_line),
                 UnitOutcome::Failed,
-            ))
+            )) || out_status.failed())
         {
             return summary;
         }
@@ -217,17 +241,18 @@ pub fn run_interactive_loop<R: BufRead>(mut reader: R, evaluator: &mut Evaluator
 
 /// Where an entry of the classified command line came from (`run_app`).
 enum ArgSource<'a> {
-    /// An option letter of a group such as `-ls`.
-    Letter(char),
+    /// An option letter of a group such as `-ls`: a well-formed UTF-8 sequence or one byte.
+    Letter(&'a [u8]),
     /// A whole argument: a file, `--`, or a long option.
-    Arg(&'a String),
+    Arg(&'a OsString),
 }
 
-// coverage: miri(test_run_app, test_option_syntax_follows_xbd_12_2); why: string, io, fmt
+// coverage: miri(test_run_app, test_option_syntax_follows_xbd_12_2, test_arguments_that_are_not_utf8); why: string, io, fmt
 /// Main application entry point, extracted for testing. Returns the process exit status:
-/// 0 if all input was processed without error, 1 otherwise (`docs/COMPATIBILITY.md` §3.1).
+/// 0 if all input was processed without error and all output was written, 1 otherwise
+/// (`docs/COMPATIBILITY.md` §3.1). The arguments are bytes and need not be UTF-8.
 pub fn run_app<R, W, E>(
-    args: &[String],
+    args: &[OsString],
     mut stdin_reader: R,
     stdout_writer: W,
     stderr_writer: E,
@@ -245,11 +270,20 @@ where
     let mut sources = Vec::new();
     let mut options_ended = false;
     for arg in args.iter().skip(1) {
-        let kind = verified_cli_classify_arg(arg.as_bytes(), options_ended);
+        let bytes = arg.as_encoded_bytes();
+        let kind = verified_cli_classify_arg(bytes, options_ended);
         if kind == CLI_ARG_OPT_CLUSTER {
-            for c in arg.chars().skip(1) {
-                kinds.push(verified_cli_classify_option_char(u32::from(c)));
-                sources.push(ArgSource::Letter(c));
+            let mut pos = 1;
+            let mut len = verified_cli_option_letter_len(bytes, pos);
+            while len > 0 {
+                let letter = &bytes[pos..pos + len];
+                kinds.push(match letter {
+                    [c] => verified_cli_classify_option_char(u32::from(*c)),
+                    _ => CLI_ARG_OPT_INVALID,
+                });
+                sources.push(ArgSource::Letter(letter));
+                pos += len;
+                len = verified_cli_option_letter_len(bytes, pos);
             }
         } else {
             if kind == CLI_ARG_END_OF_OPTIONS {
@@ -262,23 +296,25 @@ where
     let (outcome, stop, math_enabled, policy) = verified_cli_parse_options(&kinds);
     if outcome == CLI_PARSE_ERROR {
         let mut err_writer = stderr_writer;
-        let _ = match sources.get(stop) {
-            Some(ArgSource::Letter(c)) => writeln!(err_writer, "bc: invalid option -- '{}'", c),
-            Some(ArgSource::Arg(arg)) => writeln!(err_writer, "bc: unrecognized option '{}'", arg),
-            None => Ok(()),
+        let parts: [&[u8]; 3] = match sources.get(stop) {
+            Some(ArgSource::Letter(c)) => [b"bc: invalid option -- '", c, b"'\n"],
+            Some(ArgSource::Arg(arg)) => {
+                [b"bc: unrecognized option '", arg.as_encoded_bytes(), b"'\n"]
+            }
+            None => [b"", b"", b""],
         };
+        let _ = parts.iter().try_for_each(|part| err_writer.write_all(part));
         return 1;
     }
     if outcome == CLI_PARSE_VERSION {
         let mut out_writer = stdout_writer;
-        return if writeln!(out_writer, "{}", bc_build_info::VERSION_LINE)
-            .and_then(|()| out_writer.flush())
-            .is_ok()
-        {
-            0
-        } else {
-            1
-        };
+        let written = writeln!(out_writer, "{}", bc_build_info::VERSION_LINE)
+            .and_then(|()| out_writer.flush());
+        if let Err(error) = &written {
+            let mut err_writer = stderr_writer;
+            let _ = writeln!(err_writer, "bc: cannot write standard output: {}", error);
+        }
+        return verified_cli_exit_status(0, written.is_err());
     }
     let extension_policy = if policy == CLI_POLICY_REJECT {
         ExtensionPolicy::Reject
@@ -287,7 +323,7 @@ where
     } else {
         ExtensionPolicy::Allow
     };
-    let files: Vec<&String> = kinds
+    let files: Vec<&OsString> = kinds
         .iter()
         .zip(&sources)
         .filter_map(|(&kind, source)| match source {
@@ -295,50 +331,62 @@ where
             _ => None,
         })
         .collect();
-    let mut evaluator = create_evaluator(math_enabled, stdout_writer, stderr_writer);
+    let out_status = WriteStatus::default();
+    let mut evaluator = create_evaluator(math_enabled, stdout_writer, stderr_writer, &out_status);
     evaluator.max_depth = MAX_DEPTH.load(Ordering::SeqCst);
     evaluator.max_eval_depth = MAX_EVAL_DEPTH.load(Ordering::SeqCst);
     evaluator.set_scale(verified_cli_initial_scale(math_enabled));
     evaluator.extension_policy = extension_policy;
 
-    setup_ctrlc_handler();
-
-    let mut errors = 0;
+    // The files in order, then standard input, until `quit` or a unit whose output could not
+    // be written.
+    let mut summary = RunSummary::default();
+    let mut stopped = false;
     for filename in files {
-        match std::fs::read(filename) {
-            Ok(bytes) => {
-                let summary = run_non_interactive_block(bytes, filename, &mut evaluator);
-                errors += summary.errors;
-                if summary.quit {
-                    return i32::from(errors > 0);
-                }
-            }
-            Err(_) => {
+        let Ok(bytes) = std::fs::read(filename) else {
+            let stderr = evaluator.stderr_writer();
+            let _ = stderr
+                .write_str("bc: cannot open file ")
+                .and_then(|()| stderr.write_raw(filename.as_encoded_bytes()))
+                .and_then(|()| stderr.write_str("\n"));
+            return 1;
+        };
+        let file = run_non_interactive_block(
+            bytes,
+            filename.as_encoded_bytes(),
+            &mut evaluator,
+            &out_status,
+        );
+        if summary.absorb(file) || out_status.failed() {
+            stopped = true;
+            break;
+        }
+    }
+    if !stopped {
+        let input = if is_interactive {
+            run_interactive_loop(stdin_reader, &mut evaluator, &out_status)
+        } else {
+            let mut bytes = Vec::new();
+            if let Err(e) = stdin_reader.read_to_end(&mut bytes) {
                 let _ = writeln!(
                     evaluator.stderr_writer(),
-                    "bc: cannot open file {}",
-                    filename
+                    "bc: cannot read standard input: {}",
+                    e
                 );
                 return 1;
             }
-        }
+            run_non_interactive_block(bytes, STDIN_SOURCE, &mut evaluator, &out_status)
+        };
+        summary.absorb(input);
     }
-
-    let summary = if is_interactive {
-        run_interactive_loop(stdin_reader, &mut evaluator)
-    } else {
-        let mut bytes = Vec::new();
-        if let Err(e) = stdin_reader.read_to_end(&mut bytes) {
-            let _ = writeln!(
-                evaluator.stderr_writer(),
-                "bc: cannot read standard input: {}",
-                e
-            );
-            return 1;
-        }
-        run_non_interactive_block(bytes, STDIN_SOURCE, &mut evaluator)
-    };
-    i32::from(errors + summary.errors > 0)
+    if let Some(error) = out_status.message() {
+        let _ = writeln!(
+            evaluator.stderr_writer(),
+            "bc: cannot write standard output: {}",
+            error
+        );
+    }
+    verified_cli_exit_status(summary.errors, out_status.failed())
 }
 
 // coverage: miri(test_internal_panic_is_reported_and_counted); why: dyn
@@ -379,7 +427,7 @@ static MAX_EVAL_DEPTH: AtomicUsize = AtomicUsize::new(ENGINE_MAX_EVAL_DEPTH);
 
 // coverage: shim(crates/bc_cli/tests/integration_tests.rs); why: io
 /// Runs [`run_app`] on the process's standard streams.
-fn run_on_stdio(args: &[String], is_interactive: bool) -> i32 {
+fn run_on_stdio(args: &[OsString], is_interactive: bool) -> i32 {
     let stdin = std::io::stdin();
     run_app(
         args,
@@ -424,11 +472,20 @@ where
         .spawn(run)
 }
 
-// coverage: shim(crates/bc_cli/tests/integration_tests.rs); why: io
+// coverage: shim(crates/bc_cli/tests/integration_tests.rs); why: io, signal
+/// Runs `bc_clone`. SIGINT keeps its default action, as POSIX specifies for `bc`, and so does
+/// SIGPIPE on Unix, which the Rust runtime ignores: an interrupt or a closed pipe ends the
+/// process at once (`docs/COMPATIBILITY.md` §3.1).
 fn main() {
+    // SAFETY: called before any other thread exists; `SIG_DFL` is a valid disposition for
+    // SIGPIPE, and nothing in the process relies on SIGPIPE being ignored.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     install_panic_hook();
 
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<OsString> = std::env::args_os().collect();
     use std::io::IsTerminal;
     let is_interactive = verified_cli_is_interactive(
         std::io::stdin().is_terminal(),
@@ -442,6 +499,14 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    /// The command line `bc ARGS...`.
+    fn os_args(args: &[&str]) -> Vec<OsString> {
+        std::iter::once("bc")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect()
+    }
 
     static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -501,9 +566,10 @@ mod tests {
             buf: stderr_buf.clone(),
         };
 
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let summary =
+            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert_eq!(summary, RunSummary::default());
 
         let out = String::from_utf8(stdout_buf.lock().unwrap().clone()).unwrap();
@@ -513,7 +579,6 @@ mod tests {
     #[test]
     fn test_run_repl_errors() {
         let _guard = TEST_MUTEX.lock().unwrap();
-        CTRL_C_PRESSED.store(false, Ordering::SeqCst);
         let input = "1/0\n@\nsqrt(-1)\n";
         let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -525,9 +590,10 @@ mod tests {
             buf: stderr_buf.clone(),
         };
 
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let summary =
+            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert_eq!(summary.errors, 3);
 
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
@@ -553,10 +619,14 @@ mod tests {
             buf: stderr_buf.clone(),
         };
 
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary =
-            run_non_interactive_block(content.as_bytes().to_vec(), "test.bc", &mut evaluator);
+        let summary = run_non_interactive_block(
+            content.as_bytes().to_vec(),
+            b"test.bc",
+            &mut evaluator,
+            &WriteStatus::default(),
+        );
         assert_eq!(summary.errors, 1);
 
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
@@ -574,9 +644,13 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
-        let summary =
-            run_non_interactive_block(b"1 + 2\nquit\n3\n".to_vec(), "test.bc", &mut evaluator);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
+        let summary = run_non_interactive_block(
+            b"1 + 2\nquit\n3\n".to_vec(),
+            b"test.bc",
+            &mut evaluator,
+            &WriteStatus::default(),
+        );
         assert_eq!(
             summary,
             RunSummary {
@@ -618,8 +692,18 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, PanicOnTwo(stdout_buf.clone()), stderr);
-        let summary = run_non_interactive_block(b"1\n2\n3\n".to_vec(), "test.bc", &mut evaluator);
+        let mut evaluator = create_evaluator(
+            false,
+            PanicOnTwo(stdout_buf.clone()),
+            stderr,
+            &WriteStatus::default(),
+        );
+        let summary = run_non_interactive_block(
+            b"1\n2\n3\n".to_vec(),
+            b"test.bc",
+            &mut evaluator,
+            &WriteStatus::default(),
+        );
         assert_eq!(summary.errors, 1);
         assert!(!summary.quit);
         assert_eq!(stdout_buf.lock().unwrap().as_slice(), b"1\n3\n");
@@ -630,12 +714,11 @@ mod tests {
     #[test]
     fn test_quit_in_a_file_after_an_error_exits_with_status_1() {
         let _guard = TEST_MUTEX.lock().unwrap();
-        CTRL_C_PRESSED.store(false, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!("bc_clone_quit_{}.bc", std::process::id()));
         std::fs::write(&path, "1/0\nquit\n").unwrap();
-        let args = ["bc".to_string(), path.to_str().unwrap().to_string()];
+        let args = [OsString::from("bc"), path.clone().into_os_string()];
         let status = run_app(&args, "2\n".as_bytes(), Vec::new(), Vec::new(), false);
-        let clean = ["bc".to_string(), path.to_str().unwrap().to_string()];
+        let clean = [OsString::from("bc"), path.clone().into_os_string()];
         std::fs::write(&path, "1\nquit\n").unwrap();
         let clean_status = run_app(&clean, "2\n".as_bytes(), Vec::new(), Vec::new(), false);
         let _ = std::fs::remove_file(&path);
@@ -645,18 +728,23 @@ mod tests {
     #[test]
     fn test_incomplete_unit_at_end_of_input_is_reported() {
         let _guard = TEST_MUTEX.lock().unwrap();
-        CTRL_C_PRESSED.store(false, Ordering::SeqCst);
         for interactive in [false, true] {
             let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let stderr = TestWriter {
                 buf: stderr_buf.clone(),
             };
-            let mut evaluator = create_evaluator(false, Vec::new(), stderr);
+            let mut evaluator =
+                create_evaluator(false, Vec::new(), stderr, &WriteStatus::default());
             let input = "1\n{ 2\n";
             let summary = if interactive {
-                run_interactive_loop(input.as_bytes(), &mut evaluator)
+                run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default())
             } else {
-                run_non_interactive_block(input.as_bytes().to_vec(), STDIN_SOURCE, &mut evaluator)
+                run_non_interactive_block(
+                    input.as_bytes().to_vec(),
+                    STDIN_SOURCE,
+                    &mut evaluator,
+                    &WriteStatus::default(),
+                )
             };
             assert_eq!(summary.errors, 1);
             let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
@@ -671,8 +759,14 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, PanickingWriter, stderr);
-        let summary = run_non_interactive_block(b"1\n".to_vec(), "test.bc", &mut evaluator);
+        let mut evaluator =
+            create_evaluator(false, PanickingWriter, stderr, &WriteStatus::default());
+        let summary = run_non_interactive_block(
+            b"1\n".to_vec(),
+            b"test.bc",
+            &mut evaluator,
+            &WriteStatus::default(),
+        );
         assert_eq!(summary.errors, 1);
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
         assert_eq!(err, "bc_clone: internal error: writer exploded\n");
@@ -682,101 +776,6 @@ mod tests {
         // The hook defers to the default hook outside a guarded unit; installing it is harmless.
         install_panic_hook();
         assert!(std::panic::catch_unwind(|| panic!("outside a unit")).is_err());
-    }
-
-    #[test]
-    fn test_run_repl_ctrlc() {
-        let _guard = TEST_MUTEX.lock().unwrap();
-        let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stdout = TestWriter { buf: stdout_buf };
-        let stderr = TestWriter {
-            buf: stderr_buf.clone(),
-        };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
-        CTRL_C_PRESSED.store(true, Ordering::SeqCst);
-        let input = "1 + 2\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator);
-        let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
-        assert!(err.contains('\n') || err.is_empty());
-    }
-
-    struct CtrlCReader {
-        lines: Vec<String>,
-        idx: usize,
-    }
-    impl std::io::Read for CtrlCReader {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.idx >= self.lines.len() {
-                return Ok(0);
-            }
-            let line = &self.lines[self.idx];
-            let len = std::cmp::min(buf.len(), line.len());
-            buf[..len].copy_from_slice(&line.as_bytes()[..len]);
-            self.idx += 1;
-            CTRL_C_PRESSED.store(true, Ordering::SeqCst);
-            Ok(len)
-        }
-    }
-    impl std::io::BufRead for CtrlCReader {
-        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            if self.idx >= self.lines.len() {
-                return Ok(&[]);
-            }
-            CTRL_C_PRESSED.store(true, Ordering::SeqCst);
-            Ok(self.lines[self.idx].as_bytes())
-        }
-        fn consume(&mut self, amt: usize) {
-            if amt > 0 {
-                self.idx += 1;
-            }
-        }
-    }
-
-    #[test]
-    fn test_run_repl_ctrlc_read_line() {
-        let _guard = TEST_MUTEX.lock().unwrap();
-        let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let stdout = TestWriter { buf: stdout_buf };
-        let stderr = TestWriter {
-            buf: stderr_buf.clone(),
-        };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
-
-        let mut reader = CtrlCReader {
-            lines: vec!["1 + 2\n".to_string()],
-            idx: 0,
-        };
-        let mut buf = [0; 100];
-        // 1. First read gets data
-        let res1 = reader.read(&mut buf);
-        assert!(res1.is_ok());
-        // 2. Second read gets EOF (idx >= lines.len()), covering line 545
-        let res2 = reader.read(&mut buf);
-        assert_eq!(res2.unwrap(), 0);
-
-        // 3. fill_buf and consume
-        let mut reader2 = CtrlCReader {
-            lines: vec!["hello\n".to_string()],
-            idx: 0,
-        };
-        let buf_ref = reader2.fill_buf().unwrap(); // Covers line 560, 561
-        assert_eq!(buf_ref, b"hello\n");
-        reader2.consume(6); // Covers line 565
-        let buf_ref2 = reader2.fill_buf().unwrap(); // Covers line 558
-        assert!(buf_ref2.is_empty());
-        reader2.consume(0); // doesn't increment idx
-
-        let reader3 = CtrlCReader {
-            lines: vec!["1 + 2\n".to_string()],
-            idx: 0,
-        };
-        let _ = run_interactive_loop(reader3, &mut evaluator);
-
-        // Exercise Ctrl+C helper and registration
-        setup_ctrlc_handler();
-        handle_ctrlc_signal();
     }
 
     struct ErrReader;
@@ -801,7 +800,7 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
         let mut reader = ErrReader;
         let mut buf = [0; 10];
@@ -810,11 +809,16 @@ mod tests {
         reader.consume(0);
 
         assert_eq!(
-            run_interactive_loop(reader, &mut evaluator),
+            run_interactive_loop(reader, &mut evaluator, &WriteStatus::default()),
             RunSummary::default()
         );
         assert_eq!(
-            run_non_interactive_block(b"1".to_vec(), "test.bc", &mut evaluator),
+            run_non_interactive_block(
+                b"1".to_vec(),
+                b"test.bc",
+                &mut evaluator,
+                &WriteStatus::default()
+            ),
             RunSummary::default()
         );
     }
@@ -839,11 +843,11 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
         // Pass lines that end in backslash-newline and quit (covers lines 288 and 317)
         let input = "a = 5 \\\n+ 10\na\nquit\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -859,7 +863,7 @@ mod tests {
         // A. Valid expression via stdin non-interactive
         let input = "1 + 2\n";
         let res = run_app(
-            &["bc".to_string()],
+            &os_args(&[]),
             input.as_bytes(),
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -875,7 +879,7 @@ mod tests {
 
         // B. Invalid CLI option
         let res_invalid = run_app(
-            &["bc".to_string(), "-x".to_string()],
+            &os_args(&["-x"]),
             "".as_bytes(),
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -889,7 +893,7 @@ mod tests {
 
         // C. Cannot open file
         let res_no_file = run_app(
-            &["bc".to_string(), "nonexistent_file_xyz.bc".to_string()],
+            &os_args(&["nonexistent_file_xyz.bc"]),
             "".as_bytes(),
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -903,7 +907,7 @@ mod tests {
 
         // D. Math library enabled (-l)
         let res_math = run_app(
-            &["bc".to_string(), "-l".to_string()],
+            &os_args(&["-l"]),
             "s(0)\n".as_bytes(),
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -918,7 +922,7 @@ mod tests {
         // E. Interactive mode via run_app (covers line 383)
         let input_interactive = "1 + 2\nquit\n";
         let res_interactive = run_app(
-            &["bc".to_string()],
+            &os_args(&[]),
             input_interactive.as_bytes(),
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -932,7 +936,7 @@ mod tests {
 
         // F. Stdin read error via run_app (covers line 387)
         let res_err_read = run_app(
-            &["bc".to_string()],
+            &os_args(&[]),
             ErrReader,
             TestWriter {
                 buf: stdout_buf.clone(),
@@ -954,10 +958,8 @@ mod tests {
         let run = |args: &[&str], stdin: &str| {
             let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let mut argv = vec!["bc".to_string()];
-            argv.extend(args.iter().map(|a| a.to_string()));
             let status = run_app(
-                &argv,
+                &os_args(args),
                 stdin.as_bytes(),
                 TestWriter {
                     buf: stdout_buf.clone(),
@@ -1052,7 +1054,6 @@ mod tests {
     #[test]
     fn test_invalid_utf8_input_is_read_as_bytes() {
         let _guard = TEST_MUTEX.lock().unwrap();
-        CTRL_C_PRESSED.store(false, Ordering::SeqCst);
         // An invalid byte outside a string is an illegal character; inside a string it is printed
         // unchanged.
         let input: &[u8] = b"1\n\xff\n\"a\xffb\"\n2\n";
@@ -1061,25 +1062,10 @@ mod tests {
         std::fs::write(&file, input).unwrap();
         let file_name = file.to_string_lossy().into_owned();
 
-        let cases: [(Vec<String>, &[u8], bool, String); 3] = [
-            (
-                vec!["bc".to_string()],
-                input,
-                false,
-                "(standard_in)".to_string(),
-            ),
-            (
-                vec!["bc".to_string()],
-                input,
-                true,
-                "(standard_in)".to_string(),
-            ),
-            (
-                vec!["bc".to_string(), file_name.clone()],
-                b"",
-                false,
-                file_name.clone(),
-            ),
+        let cases: [(Vec<OsString>, &[u8], bool, String); 3] = [
+            (os_args(&[]), input, false, "(standard_in)".to_string()),
+            (os_args(&[]), input, true, "(standard_in)".to_string()),
+            (os_args(&[&file_name]), b"", false, file_name.clone()),
         ];
         for (args, stdin, interactive, source) in cases {
             let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1098,13 +1084,7 @@ mod tests {
             assert_eq!(status, 1);
             assert_eq!(*stdout_buf.lock().unwrap(), b"1\na\xffb2\n");
             let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
-            // Under `cfg(test)`, `setup_ctrlc_handler` simulates one Ctrl-C, which the REPL
-            // acknowledges with a newline.
-            let ctrlc_echo = if interactive { "\n" } else { "" };
-            assert_eq!(
-                err,
-                format!("{ctrlc_echo}{source} 2: illegal character: \\377\n")
-            );
+            assert_eq!(err, format!("{source} 2: illegal character: \\377\n"));
         }
         std::fs::remove_file(&file).unwrap();
     }
@@ -1123,9 +1103,14 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
         evaluator.request_quit();
-        let summary = run_non_interactive_block(b"1\n".to_vec(), "test.bc", &mut evaluator);
+        let summary = run_non_interactive_block(
+            b"1\n".to_vec(),
+            b"test.bc",
+            &mut evaluator,
+            &WriteStatus::default(),
+        );
         assert!(summary.quit);
     }
 
@@ -1141,10 +1126,11 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
         evaluator.request_quit();
         let input = "1\n";
-        let summary = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let summary =
+            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert!(summary.quit);
     }
 
@@ -1159,10 +1145,10 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
         let input = "a = 5 \\\r\n+ 10\r\na\r\nquit\r\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -1171,7 +1157,6 @@ mod tests {
 
     #[test]
     fn test_line_wrapping_70_chars_and_ibase_warnings() {
-        // `run_interactive_loop` consumes `CTRL_C_PRESSED`, which other tests set.
         let _guard = TEST_MUTEX.lock().unwrap();
         let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1181,11 +1166,11 @@ mod tests {
         let stderr = TestWriter {
             buf: stderr_buf.clone(),
         };
-        let mut evaluator = create_evaluator(false, stdout, stderr);
+        let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
         // Evaluate 10^80 to test 70-character POSIX line wrapping and ibase > 16 warning
         let input = "scale = 0\n10^80\nibase = 17\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator);
+        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -1273,24 +1258,238 @@ mod tests {
 
     #[test]
     fn test_io_writer_write_and_flush() {
-        let mut failing = IoWriter::new(FailingFlushWriter);
+        let mut failing = IoWriter::new(FailingFlushWriter, WriteStatus::default());
         assert!(failing.flush().is_err());
 
-        let mut success = IoWriter::new(Vec::new());
+        let status = WriteStatus::default();
+        let mut success = IoWriter::new(Vec::new(), status.clone());
         assert!(FmtWrite::write_str(&mut success, "hello").is_ok());
         assert!(BcWriter::write_bytes(&mut success, b" \xff").is_ok());
         assert!(success.flush().is_ok());
+        assert!(success.check(Ok(())).is_ok());
         assert_eq!(success.inner, b"hello \xff");
+        assert!(!status.failed());
+
+        // Every failure is recorded in the shared status, the first one kept.
+        let status = WriteStatus::default();
+        let mut full = IoWriter::new(FullWriter, status.clone());
+        assert!(BcWriter::write_bytes(&mut full, b"1").is_err());
+        assert_eq!(status.message().as_deref(), Some("no space"));
+        assert!(FmtWrite::write_str(&mut full, "2").is_err());
+        assert!(full.check(Err(std::io::Error::other("later"))).is_err());
+        assert_eq!(status.message().as_deref(), Some("no space"));
+        let status = WriteStatus::default();
+        let mut failing = IoWriter::new(FailingFlushWriter, status.clone());
+        assert!(BcWriter::write_bytes(&mut failing, b"1").is_ok());
+        assert!(!status.failed());
+        assert!(BcWriter::flush(&mut failing).is_err());
+        assert_eq!(status.message().as_deref(), Some("flush failure"));
     }
 
     #[test]
     fn test_version_that_cannot_be_written_exits_with_status_1() {
-        let args = ["bc".to_string(), "-v".to_string()];
+        let args = os_args(&["-v"]);
+        let stderr = TestWriter {
+            buf: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
         assert_eq!(
-            run_app(&args, &b""[..], FailingFlushWriter, Vec::new(), false),
+            run_app(&args, &b""[..], FailingFlushWriter, stderr.clone(), false),
             1
         );
+        assert_eq!(
+            stderr.buf.lock().unwrap().as_slice(),
+            b"bc: cannot write standard output: flush failure\n"
+        );
         assert_eq!(run_app(&args, &b""[..], Vec::new(), Vec::new(), false), 0);
+    }
+
+    /// Runs `run_app` with `args` after `bc` and returns the status, stdout and stderr.
+    fn run_bytes(args: Vec<OsString>, stdin: &[u8], interactive: bool) -> (i32, Vec<u8>, Vec<u8>) {
+        let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut argv = os_args(&[]);
+        argv.extend(args);
+        let status = run_app(
+            &argv,
+            stdin,
+            TestWriter {
+                buf: stdout_buf.clone(),
+            },
+            TestWriter {
+                buf: stderr_buf.clone(),
+            },
+            interactive,
+        );
+        let out = stdout_buf.lock().unwrap().clone();
+        let err = stderr_buf.lock().unwrap().clone();
+        (status, out, err)
+    }
+
+    /// Arguments are bytes: an option letter that is not UTF-8 is reported as that byte, a
+    /// well-formed sequence as itself, and a file name is opened and named as it is.
+    #[cfg(unix)]
+    #[test]
+    fn test_arguments_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let _guard = TEST_MUTEX.lock().unwrap();
+        let arg = |b: &[u8]| OsString::from_vec(b.to_vec());
+
+        let mut err = Vec::new();
+        let stderr = TestWriter {
+            buf: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let status = run_app(
+            &[OsString::from("bc"), arg(b"-l\xffs")],
+            &b""[..],
+            Vec::new(),
+            stderr.clone(),
+            false,
+        );
+        err.extend_from_slice(&stderr.buf.lock().unwrap());
+        assert_eq!(
+            (status, err),
+            (1, b"bc: invalid option -- '\xff'\n".to_vec())
+        );
+        assert_eq!(
+            run_bytes(vec![arg("-lé".as_bytes())], b"", false),
+            (
+                1,
+                Vec::new(),
+                "bc: invalid option -- 'é'\n".as_bytes().to_vec()
+            )
+        );
+        // A truncated sequence is one byte, and the letters before it are read.
+        assert_eq!(
+            run_bytes(vec![arg(b"-v\xc3")], b"", false).0,
+            0,
+            "`-v` ends the reading before the invalid letter"
+        );
+        assert_eq!(
+            run_bytes(vec![arg(b"--\xff")], b"", false),
+            (
+                1,
+                Vec::new(),
+                b"bc: unrecognized option '--\xff'\n".to_vec()
+            )
+        );
+
+        let dir = std::env::temp_dir();
+        let mut name = format!("bc_clone_bytes_{}_", std::process::id()).into_bytes();
+        name.extend_from_slice(b"\xff.bc");
+        let path = dir.join(arg(&name));
+        let mut expected_name = path.clone().into_os_string().into_vec();
+
+        // A file that does not exist is named byte for byte.
+        let mut expected = b"bc: cannot open file ".to_vec();
+        expected.extend_from_slice(&expected_name);
+        expected.push(b'\n');
+        assert_eq!(
+            run_bytes(vec![path.clone().into_os_string()], b"", false),
+            (1, Vec::new(), expected)
+        );
+
+        // A file that exists is read, and its diagnostics name it byte for byte.
+        std::fs::write(&path, b"1\n@\n").unwrap();
+        let result = run_bytes(vec![path.clone().into_os_string()], b"2\n", false);
+        std::fs::remove_file(&path).unwrap();
+        expected_name.extend_from_slice(b" 2: illegal character: @\n");
+        assert_eq!(result, (1, b"1\n2\n".to_vec(), expected_name));
+    }
+
+    /// Fails every write with "no space".
+    struct FullWriter;
+    impl Write for FullWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("no space"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Output that cannot be written stops processing after the unit that wrote it: the
+    /// failure is reported once and the status is 1, whether the write or only the flush at
+    /// the end of the unit fails, in a file, in piped standard input and in the REPL.
+    #[test]
+    fn test_output_that_cannot_be_written_stops_after_its_unit() {
+        let _guard = TEST_MUTEX.lock().unwrap();
+        let run = |stdout: Box<dyn Fn() -> Box<dyn Write + Send>>, interactive: bool| {
+            let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            // The second unit would report a runtime error and the third would print again.
+            let status = run_app(
+                &os_args(&[]),
+                &b"1\n1/0\n3\n"[..],
+                stdout(),
+                TestWriter {
+                    buf: stderr_buf.clone(),
+                },
+                interactive,
+            );
+            let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
+            (status, err)
+        };
+        for interactive in [false, true] {
+            assert_eq!(
+                run(Box::new(|| Box::new(FullWriter)), interactive),
+                (
+                    1,
+                    "bc: cannot write standard output: no space\n".to_string()
+                )
+            );
+            assert_eq!(
+                run(Box::new(|| Box::new(FailingFlushWriter)), interactive),
+                (
+                    1,
+                    "bc: cannot write standard output: flush failure\n".to_string()
+                )
+            );
+        }
+
+        // The loops themselves stop after the unit whose output failed: `1/0` is not run.
+        for interactive in [false, true] {
+            let status = WriteStatus::default();
+            let mut evaluator = create_evaluator(false, FullWriter, Vec::new(), &status);
+            let summary = if interactive {
+                run_interactive_loop(&b"1\n1/0\n"[..], &mut evaluator, &status)
+            } else {
+                run_non_interactive_block(b"1\n1/0\n".to_vec(), b"f", &mut evaluator, &status)
+            };
+            assert_eq!(summary, RunSummary::default());
+            assert!(status.failed());
+        }
+
+        // A file whose output fails stops before the next file and standard input.
+        let path = std::env::temp_dir().join(format!("bc_clone_full_{}.bc", std::process::id()));
+        std::fs::write(&path, "1\n").unwrap();
+        let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let status = run_app(
+            &[
+                OsString::from("bc"),
+                path.clone().into_os_string(),
+                OsString::from("/nonexistent/file.bc"),
+            ],
+            &b"1/0\n"[..],
+            FullWriter,
+            TestWriter {
+                buf: stderr_buf.clone(),
+            },
+            false,
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(status, 1);
+        assert_eq!(
+            String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap(),
+            "bc: cannot write standard output: no space\n"
+        );
+
+        // Only the first error is kept.
+        let status = WriteStatus::default();
+        assert!(!status.failed());
+        assert_eq!(status.message(), None);
+        status.record(std::io::Error::other("first"));
+        status.record(std::io::Error::other("second"));
+        assert!(status.failed());
+        assert_eq!(status.message().as_deref(), Some("first"));
     }
 
     #[test]

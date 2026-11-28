@@ -1327,6 +1327,16 @@ mod tests {
         assert!(!verified_is_ident_continue(58)); // ':'
         assert!(!verified_is_ident_continue(94)); // '^'
         assert!(verified_is_ident_continue(95)); // '_'
+        assert_eq!(verified_cli_option_letter_len(b"-l", 1), 1);
+        assert_eq!(verified_cli_option_letter_len(b"-l", 2), 0);
+        assert_eq!(verified_cli_option_letter_len(b"-l", 3), 0);
+        assert_eq!(verified_cli_option_letter_len("-é".as_bytes(), 1), 2);
+        assert_eq!(verified_cli_option_letter_len(b"-\xffl", 1), 1);
+        assert_eq!(verified_cli_option_letter_len(b"-\xc3", 1), 1);
+        assert_eq!(verified_cli_exit_status(0, false), 0);
+        assert_eq!(verified_cli_exit_status(1, false), 1);
+        assert_eq!(verified_cli_exit_status(0, true), 1);
+        assert_eq!(verified_cli_exit_status(usize::MAX, true), 1);
         assert_eq!(verified_cli_classify_arg(b"-l", false), CLI_ARG_OPT_CLUSTER);
         assert_eq!(
             verified_cli_classify_arg(b"-ls", false),

@@ -885,6 +885,40 @@ dual_verified! {
         stdin_tty && stdout_tty
     }
 
+    /// Verified length of the option letter at `arg[pos]` in a `CLI_ARG_OPT_CLUSTER` argument
+    /// (`run_app`), whose bytes need not be UTF-8: the well-formed UTF-8 sequence that starts
+    /// there, or the byte alone, as for an `illegal character` (`verified_utf8_char_len`); 0 when
+    /// `pos` is past the end. A letter of more than one byte is not an option letter.
+    pub fn verified_cli_option_letter_len(arg: &[u8], pos: usize) -> (n: usize)
+        ensures [
+            pos >= arg@.len() ==> n == 0,
+            pos < arg@.len() ==> 1 <= n <= 4 && pos + n <= arg@.len()
+                && n == bc_spec::lexer::utf8_len(arg@.subrange(pos as int, arg@.len() as int)),
+        ]
+    {
+        if pos < arg.len() {
+            verified_utf8_char_len(arg, pos)
+        } else {
+            0
+        }
+    }
+
+    /// Verified exit status of `bc_clone` (`docs/COMPATIBILITY.md` §3.1): 0 when every unit ran
+    /// without a syntax or runtime error and every write to standard output succeeded, 1
+    /// otherwise.
+    pub fn verified_cli_exit_status(errors: usize, write_failed: bool) -> (res: i32)
+        ensures [
+            res == 0 <==> (errors == 0 && !write_failed),
+            res == 0 || res == 1,
+        ]
+    {
+        if errors == 0 && !write_failed {
+            0
+        } else {
+            1
+        }
+    }
+
     /// Verified choice of the value an embedded self-test run writes to the SiFive test device of
     /// QEMU `virt`: QEMU exits with status 0 exactly when every self-test passed.
     pub fn verified_qemu_test_exit_code(passed: bool) -> (res: u32)

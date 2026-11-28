@@ -25,7 +25,7 @@ impl Evaluator {
     /// `first_line` is the line number of the unit's first line within that source.
     #[verifier::external_body]
     // coverage: miri(unit_beyond_the_limit_is_rejected_without_being_scanned); why: boundary
-    pub fn run_unit(&mut self, unit: &[u8], source: &str, first_line: usize) -> UnitOutcome {
+    pub fn run_unit(&mut self, unit: &[u8], source: &[u8], first_line: usize) -> UnitOutcome {
         let policy = self.extension_policy;
         let max_depth = self.max_depth;
         self.run_unit_ref(unit, source, first_line, policy, max_depth, Ghost(arbitrary()), Ghost(arbitrary()), Ghost(arbitrary()))
@@ -35,7 +35,7 @@ impl Evaluator {
     /// the text or `quit`. `text` is bytes and need not be UTF-8.
     #[verifier::external_body]
     // coverage: miri(running_the_units_one_at_a_time_is_running_the_source); why: boundary
-    pub fn run_source(&mut self, text: &[u8], source: &str) -> RunSummary {
+    pub fn run_source(&mut self, text: &[u8], source: &[u8]) -> RunSummary {
         self.run_source_ref(text, source, Ghost(arbitrary()), Ghost(arbitrary()))
     }
 
@@ -44,7 +44,7 @@ impl Evaluator {
     /// does.
     #[verifier::external_body]
     // coverage: miri(running_the_units_one_at_a_time_is_running_the_source); why: boundary
-    pub fn run_next_unit(&mut self, units: &mut SourceUnits, source: &str) -> Option<UnitOutcome> {
+    pub fn run_next_unit(&mut self, units: &mut SourceUnits, source: &[u8]) -> Option<UnitOutcome> {
         let policy = self.extension_policy;
         let limit = self.max_depth;
         self.run_next_source_unit_ref(units, source, policy, limit, Ghost(arbitrary()), Ghost(arbitrary()))

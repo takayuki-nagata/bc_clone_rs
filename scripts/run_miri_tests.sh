@@ -74,7 +74,7 @@ run_stage() {
             cargo "+${MIRI_TOOLCHAIN}" miri test --package bc_qemu_riscv32 --lib -- "$@"
             ;;
         cli)
-            echo "--- [5/9] Verifying bc_clone CLI (catch_unwind, AtomicBool signal state, REPL loop) ---"
+            echo "--- [5/9] Verifying bc_clone CLI (catch_unwind, write status, REPL loop) ---"
             cargo "+${MIRI_TOOLCHAIN}" miri test --package bc_clone --bin bc_clone -- "$@"
             ;;
         build_info)
