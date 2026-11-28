@@ -16,6 +16,7 @@ pub mod stack_workloads;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
+use bc_core::verified_kernels::{verified_used_after_alloc, verified_used_after_dealloc};
 use bc_core::{BcWriter, Evaluator, STDIN_SOURCE};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::RefCell;
@@ -367,7 +368,7 @@ impl<A> PeakAllocator<A> {
 unsafe impl<A: GlobalAlloc> GlobalAlloc for PeakAllocator<A> {
     // coverage: miri(test_peak_allocator); why: trait
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let used = self.used.load(Relaxed) + layout.size();
+        let used = verified_used_after_alloc(self.used.load(Relaxed), layout.size());
         self.used.store(used, Relaxed);
         self.peak.store(self.peak.load(Relaxed).max(used), Relaxed);
         // SAFETY: the caller's contract.
@@ -376,8 +377,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for PeakAllocator<A> {
 
     // coverage: miri(test_peak_allocator); why: trait
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        self.used
-            .store(self.used.load(Relaxed) - layout.size(), Relaxed);
+        self.used.store(
+            verified_used_after_dealloc(self.used.load(Relaxed), layout.size()),
+            Relaxed,
+        );
         // SAFETY: the caller's contract.
         unsafe { self.inner.dealloc(ptr, layout) }
     }

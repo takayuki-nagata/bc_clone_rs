@@ -230,7 +230,7 @@ Small pure functions are defined once with `dual_verified!` (defined in the trus
 Examples are the POSIX scale and shift computations for `+ - * / sqrt ^`, digit parsing,
 `ibase`/`obase` clamping, the `WrappedStdout` column step, lexer cursor and lookahead bounds, the
 UTF-8 sequence length of an illegal character, Pratt
-precedence, the C-FFI buffer-capacity check, the number of an extension policy (C API and Wasm), the serial REPLs' character class and line-editing action, the value written to QEMU's test device, the M5Stamp C3's stack budget, the CLI argument
+precedence, the C-FFI buffer-capacity check, the number of an extension policy (C API and Wasm), the serial REPLs' character class and line-editing action, the value written to QEMU's test device, the M5Stamp C3's stack budget, the run-once of the `no_std` heaps (`verified_init_once`, a generic function written in `verus!`), the Zephyr console's input, the step of the stack-painting loops, the allocation counters of the measurement allocator, the CLI argument
 class, the length of an option letter and the exit status, and the REPL block-completeness scanner.
 
 A kernel with a loop cannot go through `dual_verified!`, whose normal expansion keeps the body
@@ -255,12 +255,17 @@ at every call in verified code (all of `math.rs`, `format.rs`, `eval/` and `math
 `Evaluator::finish_math1` and `finish_bessel` establish from `Evaluator::inv`. Review any new code that creates a `BCNum` scale against
 this invariant.
 
-A kernel is `pub` only if a front end calls it; of those, only `verified_repl_block_completeness`
-has a precondition. Every call of a function with a `requires` clause is in verified code,
-except the following, whose preconditions are argued here but not proved:
+A kernel is `pub` only if a front end calls it; of those, only `verified_repl_block_completeness`,
+`verified_next_word` and `verified_init_once` have a precondition. Every call of a function with
+a `requires` clause is in verified code, except the following, whose preconditions are argued
+here but not proved:
 
 - The CLI's `count_open_braces` and `is_block_incomplete`, compiled only for tests and Kani, call
   `verified_repl_block_completeness`, which requires at most 10^9 bytes.
+- The QEMU runner's `for_each_word` and `first_unpainted` call `verified_next_word`, which
+  requires `word < to`, only inside a loop whose condition is `word < to`.
+- The `no_std` `init_heap_if_needed` of the C API and Zephyr calls `verified_init_once`, which
+  requires `init.requires(())`; a closure declared outside `verus!` has no precondition.
 - The trusted glue. `WrappedStdout::write_str` passes its column to `format::wrap_output`; the
   column is 0 or a column that `wrap_output` returned, so at most `POSIX_WRAP_COL_LIMIT`.
   The public `run_unit`, `run_next_unit`, `run_source` and `UnitAccumulator::push_line` are
@@ -429,7 +434,7 @@ can work, and lift a function to a higher one when you can:
 - In `bc_c_api`, the unit tests call the `extern "C"` functions themselves under Miri (Stacked
   and Tree Borrows), so they are in the Miri tier rather than shims; `write_c_string` is Kani's.
   The `no_std` build's own parts (the heap's `init_heap_if_needed`, whose decision is the
-  Miri-tested `init_once`, the critical section and the panic handler) are shims run by
+  verified kernel `verified_init_once`, the critical section and the panic handler) are shims run by
   `scripts/run_c_api_link_tests.sh`.
 - In `bc_wasm`, the `#[wasm_bindgen]` exports are plain Rust functions on the host, and the unit
   tests call them under Miri (stage `wasm`), so they are in the Miri tier rather than shims; the
@@ -442,13 +447,14 @@ can work, and lift a function to a higher one when you can:
   on its own (`--in-place --dir examples/wasm_web_app/crate`).
 - In `bc_zephyr`, the unit tests define the C trampoline's `zephyr_putc`, `zephyr_getchar` and
   `zephyr_msleep`, so the entry point `zephyr_rust_main`, the REPL and the console writer run
-  under Miri. The `no_std` build's own parts (the heap, with `init_once`, the critical section,
+  under Miri; the REPL reads what `zephyr_getchar` returns with `verified_zephyr_input`. The `no_std` build's own parts (the heap, with `verified_init_once`, the critical section,
   the panic handler, and the write of `verified_qemu_test_exit_code` to QEMU's test device) are
   shims run by `scripts/run_zephyr_tests.sh`.
 - In `bc_qemu_riscv32`, the library takes the hardware as arguments (a writer, a byte sink, a
   `measure` closure, an inner allocator, address-reading closures), so the self-tests and their
   verdict, `deepest`, the measurement loop, `CrlfWriter`, `PeakAllocator` and the stack-painting
-  loops run under Miri. The binary (`main.rs`, `uart.rs`, `qemu_exit.rs`) and the two
+  loops run under Miri; the loops' step (`verified_next_word`) and the allocator's counters
+  (`verified_used_after_alloc`, `verified_used_after_dealloc`) are verified kernels. The binary (`main.rs`, `uart.rs`, `qemu_exit.rs`) and the two
   stack-painting wrappers are shims run by `scripts/run_qemu_riscv32_tests.sh`; the binary is
   built for riscv32 only, so host checks use `--lib` (`cargo test -p bc_qemu_riscv32 --lib`).
 - In `m5stamp_c3_bc`, the library takes the hardware as arguments (the terminal, the evaluator's

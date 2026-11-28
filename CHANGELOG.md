@@ -81,6 +81,15 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- The decisions left in the front ends are verified kernels, proved by Verus and checked by
+  Kani: the run-once of the `no_std` heaps of the C API and Zephyr (`verified_init_once`, which
+  replaces a copy in each crate; that it skips `init` once `done` is set is Kani's), the reading of the Zephyr console's input
+  (`verified_zephyr_input`), and the step and the allocation counters of the QEMU runner's
+  stack and heap measurement (`verified_next_word`, `verified_used_after_alloc`,
+  `verified_used_after_dealloc`). Fixed with them, for values the targets never reach: a stack
+  scan ending at an address that is not a multiple of 4 returned an address past its end, the
+  scan's step and the allocator's counters could overflow, and Zephyr's REPL read a console
+  value above 255 as its low byte instead of ignoring it.
 - `crates/bc_inventory` counts every production function of the workspace and the examples by
   the tool that covers it (Verus, an assumption of Verus, Kani, Miri, or a branch-free shim run
   by an integration test) in `docs/VERIFICATION_INVENTORY.md`, and lists each one outside Verus
@@ -99,7 +108,7 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   (its heap, critical section and panic handler) are shims run by the new
   `scripts/run_c_api_link_tests.sh`, which links a C program against `include/bc_core.h` and the
   static library built with and without `std` (CI job `c_api_link`). Nothing compiled the header
-  from C before. The heap's run-once decision is the Miri-tested `init_once`.
+  from C before. The heap's run-once decision is the verified kernel `verified_init_once`.
 - Every function of `bc_zephyr` is in a tier: the entry point called from C, the REPL, the
   self-tests and the console writer are run by unit tests under Miri, and the parts of the
   `no_std` build (its heap, critical section, panic handler and the report to QEMU's test

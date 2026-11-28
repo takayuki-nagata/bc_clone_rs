@@ -619,3 +619,65 @@ fn proof_verified_utf8_char_len() {
         }
     }
 }
+
+/// `verified_init_once` runs `init` exactly once over two calls from any starting flag, and
+/// leaves the flag set.
+#[kani::proof]
+fn proof_verified_init_once() {
+    let start: bool = kani::any();
+    let mut done = start;
+    let mut runs = 0u8;
+    verified_init_once(&mut done, || runs += 1);
+    assert!(done);
+    assert_eq!(runs, u8::from(!start));
+    verified_init_once(&mut done, || runs += 1);
+    assert!(done);
+    assert_eq!(runs, u8::from(!start));
+}
+
+/// `verified_next_word` advances by one word, stops at `to` and never overflows, for every
+/// `word < to`, aligned or not.
+#[kani::proof]
+fn proof_verified_next_word() {
+    let word: usize = kani::any();
+    let to: usize = kani::any();
+    kani::assume(word < to);
+    let next = verified_next_word(word, to);
+    assert!(word < next && next <= to);
+    if to - word > 4 {
+        assert_eq!(next, word + 4);
+    } else {
+        assert_eq!(next, to);
+    }
+}
+
+/// The allocation counters saturate instead of overflowing, and are exact otherwise.
+#[kani::proof]
+fn proof_verified_used_after_alloc_and_dealloc() {
+    let used: usize = kani::any();
+    let size: usize = kani::any();
+    let after = verified_used_after_alloc(used, size);
+    match used.checked_add(size) {
+        Some(sum) => assert_eq!(after, sum),
+        None => assert_eq!(after, usize::MAX),
+    }
+    let freed = verified_used_after_dealloc(used, size);
+    match used.checked_sub(size) {
+        Some(diff) => assert_eq!(freed, diff),
+        None => assert_eq!(freed, 0),
+    }
+}
+
+/// `verified_zephyr_input` reads every `i32`: the sentinel, a byte, or nothing.
+#[kani::proof]
+fn proof_verified_zephyr_input() {
+    let ch: i32 = kani::any();
+    let expected = if ch == ZEPHYR_INPUT_END {
+        ZephyrInput::End
+    } else if let Ok(b) = u8::try_from(ch) {
+        ZephyrInput::Byte(b)
+    } else {
+        ZephyrInput::Idle
+    };
+    assert_eq!(verified_zephyr_input(ch), expected);
+}

@@ -16,10 +16,10 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 288 | 80 | 55 | 0 | 25 | 0 | 0 | 365 | 16 | 0 |
+| `bc_core` | engine | 293 | 80 | 55 | 0 | 25 | 0 | 0 | 365 | 17 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
-| `bc_c_api` | product | 0 | 0 | 0 | 1 | 20 | 4 | 0 | 0 | 0 | 0 |
-| `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
+| `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
+| `bc_zephyr` | product | 0 | 0 | 0 | 0 | 16 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 7 | 5 | 0 | 0 | 0 | 0 |
@@ -109,7 +109,6 @@ Every production function of the workspace and the examples belongs to one tier;
 | `eval_into_evaluator` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | boundary, ffi |
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | hw |
-| `init_once` | `crates/bc_c_api/src/lib.rs` | Miri | `test_init_once_runs_init_once` | hw |
 | `panic` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
 | `write_c_string` | `crates/bc_c_api/src/lib.rs` | Kani | `proof_write_c_string` | ffi |
 
@@ -127,7 +126,6 @@ Every production function of the workspace and the examples belongs to one tier;
 | `eval_bc_non_panicking` | `crates/bc_zephyr/src/lib.rs` | Miri | `via run_single_test` | dyn |
 | `init_heap_if_needed` | `crates/bc_zephyr/src/lib.rs` | shim | `scripts/run_zephyr_tests.sh` | hw |
 | `init_heap_if_needed` | `crates/bc_zephyr/src/lib.rs` | Miri | `via zephyr_rust_main` | hw |
-| `init_once` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_init_once_runs_init_once` | hw |
 | `panic` | `crates/bc_zephyr/src/lib.rs` | shim | `scripts/run_zephyr_tests.sh` | hw, fmt |
 | `report_to_test_device` | `crates/bc_zephyr/src/lib.rs` | shim | `scripts/run_zephyr_tests.sh` | hw |
 | `report_to_test_device` | `crates/bc_zephyr/src/lib.rs` | Miri | `via zephyr_rust_main` | hw |
@@ -173,8 +171,8 @@ Every production function of the workspace and the examples belongs to one tier;
 | `stack_workloads::bottom` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_deepest` | string |
 | `stack_workloads::current_sp` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | shim | `scripts/run_qemu_riscv32_tests.sh` | hw |
 | `stack_workloads::deepest` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_deepest`, `test_deepest_on_the_evaluator` | dyn, string |
-| `stack_workloads::first_unpainted` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_first_unpainted` | hw |
-| `stack_workloads::for_each_word` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_for_each_word` | hw |
+| `stack_workloads::first_unpainted` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_first_unpainted` | dyn |
+| `stack_workloads::for_each_word` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_for_each_word` | dyn |
 | `stack_workloads::paint_stack` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | shim | `scripts/run_qemu_riscv32_tests.sh` | hw |
 | `stack_workloads::parens` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_workloads_build_their_inputs` | string |
 | `stack_workloads::plain` | `crates/bc_qemu_riscv32/src/stack_workloads.rs` | Miri | `test_deepest` | string |

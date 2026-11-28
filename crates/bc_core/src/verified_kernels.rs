@@ -31,6 +31,26 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// What a value returned by the Zephyr console's `zephyr_getchar` means
+/// (`verified_zephyr_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZephyrInput {
+    /// The test console's sentinel ([`ZEPHYR_INPUT_END`]): the REPL returns.
+    End,
+    /// No byte is available yet.
+    Idle,
+    /// A byte typed at the console.
+    Byte(u8),
+}
+
+verus! {
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+pub struct ExZephyrInput(ZephyrInput);
+
+} // verus!
+
 verus! {
 
 /// `s` is the long option `--version`.
@@ -86,6 +106,8 @@ dual_verified! {
 
     // The M5Stamp C3's self-tests fail if they use more than this percentage of the stack.
     pub const M5STAMP_MAX_STACK_PERCENT: u32 = 60;
+    // The value the tests' Zephyr console returns from `zephyr_getchar` to end the REPL.
+    pub const ZEPHYR_INPUT_END: i32 = -2;
 
     /// Verified hexadecimal digit parser (`eval/` assignments to `ibase`/`obase`).
     ///
@@ -963,6 +985,66 @@ dual_verified! {
             _ => None,
         }
     }
+
+    /// Verified step of the loops that paint and scan a stack word by word
+    /// (`bc_qemu_riscv32::stack_workloads`): the word after `word`, or `to` when that would
+    /// reach or pass it. The result is above `word` and at most `to`, so the loops end at `to`
+    /// whatever its alignment, and cannot overflow.
+    pub fn verified_next_word(word: usize, to: usize) -> (res: usize)
+        requires [
+            word < to,
+        ]
+        ensures [
+            word < res && res <= to,
+            res == (if to - word > 4 { word + 4 } else { to as int }),
+        ]
+    {
+        if to - word > 4 {
+            word + 4
+        } else {
+            to
+        }
+    }
+
+    /// Verified count of the bytes in use after an allocation of `size` bytes when `used` were
+    /// in use (`bc_qemu_riscv32::PeakAllocator`). Saturates at `usize::MAX`.
+    pub fn verified_used_after_alloc(used: usize, size: usize) -> (res: usize)
+        ensures [
+            res == (if used as int + size as int > usize::MAX as int { usize::MAX as int } else { used as int + size as int }),
+        ]
+    {
+        used.saturating_add(size)
+    }
+
+    /// Verified count of the bytes in use after freeing `size` bytes when `used` were in use
+    /// (`bc_qemu_riscv32::PeakAllocator`). Saturates at 0, so a free of more bytes than are
+    /// counted (a bug of the caller) leaves 0 rather than panicking or wrapping.
+    pub fn verified_used_after_dealloc(used: usize, size: usize) -> (res: usize)
+        ensures [
+            res == (if used >= size { used as int - size as int } else { 0 }),
+        ]
+    {
+        used.saturating_sub(size)
+    }
+
+    /// Verified reading of the value that the Zephyr console's `zephyr_getchar` returns
+    /// (`bc_zephyr::run_repl_with`): a byte from 0 to 255, -2 to end the REPL (only the tests'
+    /// console returns it), and any other value means no byte is available.
+    pub fn verified_zephyr_input(ch: i32) -> (res: ZephyrInput)
+        ensures [
+            ch == ZEPHYR_INPUT_END ==> res == ZephyrInput::End,
+            0 <= ch && ch <= 255 ==> res == ZephyrInput::Byte(ch as u8),
+            (ch != ZEPHYR_INPUT_END && (ch < 0 || ch > 255)) ==> res == ZephyrInput::Idle,
+        ]
+    {
+        if ch == ZEPHYR_INPUT_END {
+            ZephyrInput::End
+        } else if 0 <= ch && ch <= 255 {
+            ZephyrInput::Byte(ch as u8)
+        } else {
+            ZephyrInput::Idle
+        }
+    }
 }
 
 verus! {
@@ -1128,6 +1210,24 @@ pub fn verified_cli_parse_options(kinds: &[u8]) -> (res: (u8, usize, bool, u8))
         }
     }
     (outcome, i, math, policy)
+}
+
+/// Verified run-once of the heap initialization of the `no_std` C API and Zephyr builds
+/// (`init_heap_if_needed`): calls `init` when `done` is false, and leaves `done` true. Verus
+/// proves those two facts; that `init` is not called when `done` is already true cannot be
+/// stated of an opaque closure, and is checked by Kani (`proof_verified_init_once`). A generic
+/// function, so it is written in `verus!` rather than with `dual_verified!`.
+pub fn verified_init_once<F: FnOnce()>(done: &mut bool, init: F)
+    requires
+        init.requires(()),
+    ensures
+        *final(done),
+        !*old(done) ==> init.ensures((), ()),
+{
+    if !*done {
+        *done = true;
+        init();
+    }
 }
 
 } // verus!

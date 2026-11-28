@@ -16,7 +16,7 @@ use alloc::string::String;
 use bc_core::verified_kernels::verified_qemu_test_exit_code;
 use bc_core::verified_kernels::{
     REPL_ACTION_APPEND_CHAR, REPL_ACTION_BACKSPACE, REPL_ACTION_CTRL_C, REPL_ACTION_EVAL_LINE,
-    verified_cli_initial_scale, verified_zephyr_repl_action,
+    ZephyrInput, verified_cli_initial_scale, verified_zephyr_input, verified_zephyr_repl_action,
 };
 use bc_core::{BcWriter, Evaluator, STDIN_SOURCE, UnitAccumulator, UnitOutcome};
 use core::cell::RefCell;
@@ -52,28 +52,16 @@ unsafe impl critical_section::Impl for SingleHartCs {
 #[cfg(not(feature = "std"))]
 critical_section::set_impl!(SingleHartCs);
 
-/// Runs `init` the first time it is called with `done` false, and sets `done`.
-// coverage: miri(test_init_once_runs_init_once); why: hw
-#[cfg_attr(
-    feature = "std",
-    allow(dead_code, reason = "only the no_std heap uses it")
-)]
-fn init_once(done: &mut bool, init: impl FnOnce()) {
-    if !*done {
-        *done = true;
-        init();
-    }
-}
-
 // coverage: shim(scripts/run_zephyr_tests.sh); why: hw
 #[cfg(not(feature = "std"))]
 pub fn init_heap_if_needed() {
     // The flag is only touched here, and the application runs on one thread (the critical
     // section is a no-op), so this is the only reference to it.
     critical_section::with(|_| unsafe {
-        init_once(&mut *core::ptr::addr_of_mut!(HEAP_INITIALIZED), || {
-            HEAP.init(core::ptr::addr_of!(HEAP_MEM) as usize, HEAP_SIZE)
-        })
+        bc_core::verified_kernels::verified_init_once(
+            &mut *core::ptr::addr_of_mut!(HEAP_INITIALIZED),
+            || HEAP.init(core::ptr::addr_of!(HEAP_MEM) as usize, HEAP_SIZE),
+        )
     });
 }
 
@@ -424,17 +412,14 @@ pub fn run_repl_with<G, P, S, W>(
             steps += 1;
         }
 
-        let ch = getchar();
-        if ch == -2 {
-            // Test exit sentinel
-            break;
-        }
-        if ch < 0 {
-            msleep(10);
-            continue;
-        }
-
-        let b = ch as u8;
+        let b = match verified_zephyr_input(getchar()) {
+            ZephyrInput::End => break,
+            ZephyrInput::Idle => {
+                msleep(10);
+                continue;
+            }
+            ZephyrInput::Byte(b) => b,
+        };
         match verified_zephyr_repl_action(b, line_buf.len(), REPL_MAX_LINE) {
             REPL_ACTION_EVAL_LINE => {
                 print_str("\r\n");
@@ -598,16 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn test_init_once_runs_init_once() {
-        let mut done = false;
-        let mut runs = 0;
-        init_once(&mut done, || runs += 1);
-        init_once(&mut done, || runs += 1);
-        assert!(done);
-        assert_eq!(runs, 1);
-    }
-
-    #[test]
     fn test_shared_buffer() {
         let buf = SharedBuffer::default();
         let mut writer = buf.clone();
@@ -747,6 +722,7 @@ mod tests {
             b'3' as i32,
             b'*' as i32,
             b'7' as i32,
+            0x100 + b'9' as i32, // not a byte: ignored, not read as `9`
             b'\r' as i32,
             -2, // exit sentinel
         ];

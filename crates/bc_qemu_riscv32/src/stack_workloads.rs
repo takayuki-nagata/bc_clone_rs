@@ -8,6 +8,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use bc_core::verified_kernels::verified_next_word;
 
 /// Evaluates `(code, math_enabled, scale)` under the nesting limit and returns the output.
 pub type Run<'a> = &'a mut dyn FnMut(&str, bool, usize) -> String;
@@ -232,23 +233,24 @@ const STACK_PAINT: u32 = 0x5A5A_A5A5;
 #[cfg(target_arch = "riscv32")]
 const PAINT_MARGIN: usize = 1024;
 
-// coverage: miri(test_for_each_word); why: hw
+// coverage: miri(test_for_each_word); why: dyn
 /// Calls `f` with every word address from `from` (word-aligned) up to, but not including, `to`.
+/// The step is `verified_next_word`, so the loop ends at `to` and cannot overflow.
 pub fn for_each_word(from: usize, to: usize, mut f: impl FnMut(usize)) {
     let mut word = from;
     while word < to {
         f(word);
-        word += 4;
+        word = verified_next_word(word, to);
     }
 }
 
-// coverage: miri(test_first_unpainted); why: hw
+// coverage: miri(test_first_unpainted); why: dyn
 /// The address of the first word from `from` (word-aligned) below `to` for which `read` does not
-/// return [`STACK_PAINT`], or `to` if there is none.
+/// return [`STACK_PAINT`], or `to` if there is none (at most `to`, or `from` if it is above `to`).
 pub fn first_unpainted(from: usize, to: usize, mut read: impl FnMut(usize) -> u32) -> usize {
     let mut word = from;
     while word < to && read(word) == STACK_PAINT {
-        word += 4;
+        word = verified_next_word(word, to);
     }
     word
 }
@@ -373,6 +375,13 @@ mod tests {
         for_each_word(8, 8, |w| seen.push(w));
         for_each_word(8, 4, |w| seen.push(w));
         assert_eq!(seen.len(), 3);
+        // An unaligned end, and the last words of the address space.
+        seen.clear();
+        for_each_word(8, 18, |w| seen.push(w));
+        assert_eq!(seen, [8, 12, 16]);
+        seen.clear();
+        for_each_word(usize::MAX - 7, usize::MAX, |w| seen.push(w));
+        assert_eq!(seen, [usize::MAX - 7, usize::MAX - 3]);
     }
 
     #[test]
@@ -383,6 +392,12 @@ mod tests {
         assert_eq!(first_unpainted(100, 116, read), 108);
         assert_eq!(first_unpainted(100, 108, read), 108);
         assert_eq!(first_unpainted(112, 116, read), 116);
+        // An unaligned end is not passed, nor is the end of the address space.
+        assert_eq!(first_unpainted(112, 114, read), 114);
+        assert_eq!(
+            first_unpainted(usize::MAX - 7, usize::MAX, |_| STACK_PAINT),
+            usize::MAX
+        );
     }
 
     // Not under Miri: the addresses are integers, which strict provenance does not turn into
