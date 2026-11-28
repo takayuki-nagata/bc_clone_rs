@@ -5,8 +5,9 @@
 Without `-l`, the execution of every input unit after parsing is now proved with Verus to refine
 an executable formal specification of `bc`, and each `-l` function is proved to return the exact
 value truncated toward zero at `scale`. The lexer, the parser and the unit splitting are proved too.
-`bc_clone` runs files and piped input one proved step at a time; the loops of the front ends
-themselves are not proved. AGENTS.md lists what the proofs assume.
+`bc_clone` runs files and piped input one proved step at a time, and without `-l` its exit status
+for them follows from proved steps, given an evaluator in the initial state; the loops of the
+front ends themselves are not proved. AGENTS.md lists what the proofs assume.
 
 ### Changed
 - **`bc_clone` reads its arguments as bytes.** A file name or an option that is not UTF-8 made
@@ -81,6 +82,17 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- `bc_clone` runs its inputs through the new `bc_core::InputRun`, which is verified: it starts
+  each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
+  gives the exit status. Its theorem states that, without `-l`, once the last input has ended,
+  the output, the diagnostics and the exit status are those of the specification's `run` on the
+  inputs (unless that leaves its model or a write to standard output failed), if the evaluator
+  began in the initial state and nothing else touched it (the new verified `Evaluator::configure` keeps it for
+  `bc_clone`'s settings). `bc_clone`'s own loops now only read the files and call these steps
+  under `catch_unwind`; the interactive loop is still unproved, and a run whose standard input is a
+  terminal is outside the theorem. This replaces the composition
+  lemma `lemma_outcome`, which no front end used, and `run_non_interactive_block` takes the
+  `InputRun` instead of returning a `RunSummary`.
 - The decisions left in the front ends are verified kernels, proved by Verus and checked by
   Kani: the run-once of the `no_std` heaps of the C API and Zephyr (`verified_init_once`, which
   replaces a copy in each crate; that it skips `init` once `done` is set is Kani's), the reading of the Zephyr console's input
@@ -186,7 +198,7 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   a non-empty line and a character is appended only below the line limit. The Verus design models of the C-FFI copy (covered by the
   Kani harness on the production `write_c_string`) and of the Zephyr line editor were removed.
 - The parsing of an input is proved against the specification, so that without `-l` the theorem now
-  covers `Evaluator::run_source`, and by composition (`lemma_outcome`) a run from the initial state:
+  covers `Evaluator::run_source`, and `bc_clone`'s run over its inputs (`InputRun`):
   the lexer (`tokenize`), the parser (`parse_unit`), the unit splitting (`split_units`) and each unit
   (`run_unit`). The front ends' loops over lines and files remain unproved (`AGENTS.md`).
 - `run_source` is a loop over a proved step, `Evaluator::run_next_unit` on `SourceUnits`, that
@@ -307,6 +319,10 @@ themselves are not proved. AGENTS.md lists what the proofs assume.
   (`scripts/check_version_line.sh`).
 
 ### API changes (`bc_core`)
+- New `InputRun` (`new`, `start_input`, `run_next_unit`, `record_unmodeled`,
+  `record_unmodeled_summary`, `is_quit`, `summary`, `exit_status`) runs a front end's inputs in
+  order, and `Evaluator::configure` sets the nesting limits, the extension policy and the initial
+  `scale` as `bc_clone` does.
 - The name of an input (`source` of `Evaluator::run_unit`, `run_source` and `run_next_unit`,
   and `STDIN_SOURCE`) is bytes (`&[u8]`), as the input is, so that a file name need not be
   UTF-8. `ErrWriter::write_raw` writes bytes to the diagnostic stream, and

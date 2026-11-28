@@ -752,6 +752,60 @@ impl Evaluator {
         self.scale = verified_clamp_register(scale, false, 0, BC_SCALE_MAX).0;
     }
 
+    /// Configures a new evaluator as `bc_clone` does: the nesting limits, the extension policy,
+    /// and the initial `scale` (`verified_cli_initial_scale`: 20 with `-l`, 0 without). A
+    /// state that was the specification's initial state stays so, for the new limit.
+    pub fn configure(&mut self, max_depth: usize, max_eval_depth: usize, policy: ExtensionPolicy)
+        ensures
+            old(self).inv() ==> final(self).inv(),
+            (old(self).is_initial_state() && max_depth < usize::MAX - 2) ==> final(self).is_initial_state(),
+            final(self).settings_view() == (policy, max_depth, max_eval_depth),
+    {
+        let ghost e0 = *self;
+        self.max_depth = max_depth;
+        self.max_eval_depth = max_eval_depth;
+        self.extension_policy = policy;
+        self.scale = crate::verified_kernels::verified_cli_initial_scale(self.math_enabled);
+        proof {
+            if crate::driver::r_top(e0, bc_spec::top::initial(e0.max_eval_depth as u64)) {
+                crate::driver::lemma_set_limit(e0, e0.max_eval_depth as u64, max_depth, max_eval_depth);
+            }
+        }
+    }
+
+    /// The evaluator corresponds to the specification's initial state for its evaluation limit
+    /// (without `-l`), and its nesting limit is below `usize::MAX - 2`.
+    pub closed spec fn is_initial_state(self) -> bool {
+        &&& crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64))
+        &&& self.max_depth < usize::MAX - 2
+    }
+
+    /// The extension policy and the two nesting limits.
+    pub closed spec fn settings_view(self) -> (ExtensionPolicy, usize, usize) {
+        (self.extension_policy, self.max_depth, self.max_eval_depth)
+    }
+
+    /// What has been written to standard output.
+    pub closed spec fn out_view(self) -> Seq<u8> {
+        out_log(&self.stdout_writer)
+    }
+
+    /// What has been written to the diagnostic stream.
+    pub closed spec fn err_view(self) -> Seq<u8> {
+        err_log(&self.stderr_writer)
+    }
+
+    /// The definitions of the views above, for the driver.
+    pub(crate) proof fn lemma_views(self)
+        ensures
+            self.is_initial_state() == (crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64))
+                && self.max_depth < usize::MAX - 2),
+            self.settings_view() == (self.extension_policy, self.max_depth, self.max_eval_depth),
+            self.out_view() == out_log(&self.stdout_writer),
+            self.err_view() == err_log(&self.stderr_writer),
+    {
+    }
+
     /// Stops processing after the current unit, as `quit` does.
     pub fn request_quit(&mut self)
         ensures

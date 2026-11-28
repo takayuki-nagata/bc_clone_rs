@@ -19,7 +19,9 @@ use crate::format::push_dec;
 use crate::parser::{Code, ExtensionPolicy, ascii_string, parse_unit_ref};
 #[cfg(verus_keep_ghost)]
 use crate::refine::{r_code, r_err, text_view};
-use crate::verified_kernels::{verified_repl_block_scan, verified_unit_within_limit};
+use crate::verified_kernels::{
+    verified_cli_exit_status, verified_repl_block_scan, verified_unit_within_limit,
+};
 use trusted::{append_bytes, subslice};
 
 mod trusted;
@@ -96,6 +98,10 @@ type SpecUnit = ();
 type SpecParse = PR;
 #[cfg(not(verus_keep_ghost))]
 type SpecParse = ();
+#[cfg(verus_keep_ghost)]
+type SpecInputs = Seq<Input>;
+#[cfg(not(verus_keep_ghost))]
+type SpecInputs = ();
 #[cfg(verus_keep_ghost)]
 type SpecExt = Seq<ExtUse>;
 #[cfg(not(verus_keep_ghost))]
@@ -1192,118 +1198,355 @@ pub(crate) proof fn lemma_set_limit(e: Evaluator, d: u64, limit: usize, eval_lim
 {
 }
 
-/// The specification's `run_inputs` runs the units of each input in turn.
-pub(crate) proof fn lemma_run_inputs_step(opts: Options, rs: RunState, inputs: Seq<Input>)
-    requires
-        inputs.len() > 0,
-        !rs.quit,
+/// The state before the first input of `bc_clone` (the start of the specification's `run`).
+pub(crate) open spec fn start_state(opts: Options) -> RunState {
+    RunState { st: initial(opts.max_eval_depth), errors: 0u64, quit: false, not_modeled: false }
+}
+
+/// The specification's options for the settings of an evaluator.
+pub closed spec fn opts_of(e: Evaluator) -> Options {
+    Options {
+        reject_extensions: e.extension_policy == ExtensionPolicy::Reject,
+        warn_extensions: e.extension_policy == ExtensionPolicy::Warn,
+        max_depth: e.max_depth as u64,
+        max_eval_depth: e.max_eval_depth as u64,
+    }
+}
+
+/// Running one more input after `xs` runs its units on the state after `xs`.
+proof fn lemma_run_inputs_push(opts: Options, rs: RunState, xs: Seq<Input>, i: Input)
     ensures
-        run_inputs(opts, rs, inputs) == run_inputs(opts, run_units(opts, rs, inputs[0].name, split_units(inputs[0].text)), inputs.drop_first()),
+        run_inputs(opts, rs, xs.push(i)) == run_units(opts, run_inputs(opts, rs, xs), i.name, split_units(i.text)),
+    decreases xs.len(),
 {
-}
-
-/// Whether a source failed in these summaries.
-pub(crate) open spec fn any_errors(ss: Seq<RunSummary>) -> bool
-    decreases ss.len(),
-{
-    ss.len() > 0 && (ss[0].errors > 0 || any_errors(ss.drop_first()))
-}
-
-/// The evaluators `es`, with the summaries `ss`, went through `run_source_ref` on the inputs in
-/// order, and stopped at the end of the inputs or at `quit`.
-pub(crate) open spec fn r_sources(es: Seq<Evaluator>, ss: Seq<RunSummary>, opts: Options, rs: RunState, inputs: Seq<Input>) -> bool
-    decreases ss.len(),
-{
-    &&& es.len() == ss.len() + 1
-    &&& r_opts(es[0], opts)
-    &&& es[0].max_depth < usize::MAX - 2
-    &&& if ss.len() == 0 {
-        inputs.len() == 0
+    if rs.quit {
+        lemma_run_units_stop(opts, rs, i.name, split_units(i.text));
+    } else if xs.len() == 0 {
+        assert(xs.push(i).drop_first() =~= Seq::<Input>::empty());
+        assert(xs.push(i)[0] == i);
+        reveal_with_fuel(run_inputs, 2);
     } else {
-        &&& inputs.len() > 0
-        &&& r_source(ss[0], es[0], es[1], opts, rs, inputs[0].name, inputs[0].text)
-        &&& if ss[0].quit {
-            ss.len() == 1
-        } else {
-            r_sources(es.drop_first(), ss.drop_first(), opts, run_units(opts, rs, inputs[0].name, split_units(inputs[0].text)), inputs.drop_first())
+        assert(xs.push(i).drop_first() =~= xs.drop_first().push(i));
+        assert(xs.push(i)[0] == xs[0]);
+        lemma_run_inputs_push(opts, run_units(opts, rs, xs[0].name, split_units(xs[0].text)), xs.drop_first(), i);
+    }
+}
+
+/// The run of `bc_clone` over its inputs (the file operands in order, then standard input), one
+/// unit at a time: what has to be done between the units, and the exit status.
+///
+/// A front end starts each input with `start_input` and calls `run_next_unit` until it returns
+/// `None` (the input has ended, or `quit` was read), guarding each call on its own if it likes.
+/// Its theorem: if the evaluator started in the specification's initial state (`Evaluator::new`
+/// and `configure`) and the front end did nothing else to it, then once the last input has
+/// ended, the output, the diagnostics and the exit status (`exit_status`) are those of the
+/// specification's `run` on the inputs started, unless it leaves its model. A unit run outside
+/// (`record_unmodeled`) is counted, but the theorem no longer applies.
+pub struct InputRun {
+    summary: RunSummary,
+    units: SourceUnits,
+    source: Vec<u8>,
+    /// The current input has ended, or `quit` was read.
+    finished: bool,
+    policy: ExtensionPolicy,
+    limit: usize,
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    opts: Ghost<SpecOptions>,
+    /// The theorem applies: the first evaluator corresponded to the initial state, every input
+    /// was started after the previous one ended, and no unit was run outside.
+    hyp: Ghost<bool>,
+    inputs: Ghost<SpecInputs>,
+    /// The specification's state after the units run so far.
+    cur: Ghost<SpecRun>,
+}
+
+impl InputRun {
+    /// The structure that every method keeps.
+    pub closed spec fn wf(self) -> bool {
+        &&& self.units.inv()
+        &&& self.finished ==> (self.summary.quit || self.units.rest().len() == 0)
+    }
+
+    /// The inputs started so far.
+    pub closed spec fn inputs_view(self) -> Seq<Input> {
+        self.inputs@
+    }
+
+    /// The specification's options of the run.
+    pub closed spec fn opts_view(self) -> Options {
+        self.opts@
+    }
+
+    /// Whether the theorem applies.
+    pub closed spec fn hyp_view(self) -> bool {
+        self.hyp@
+    }
+
+    /// Whether the current input has ended (or `quit` was read).
+    pub closed spec fn finished_view(self) -> bool {
+        self.finished
+    }
+
+    /// The failures and `quit` so far.
+    pub closed spec fn summary_view(self) -> RunSummary {
+        self.summary
+    }
+
+    /// The run corresponds to the specification's on the inputs started so far, with the
+    /// evaluator `e`: the specification's state `cur` after the units run so far, followed by the
+    /// units of the current input not yet run, gives the specification's `run_inputs`.
+    pub closed spec fn r_run(self, e: Evaluator) -> bool {
+        let opts = self.opts@;
+        let cur = self.cur@;
+        self.hyp@ ==> {
+            &&& r_settings(self.policy, self.limit, opts)
+            &&& self.limit < usize::MAX - 2
+            &&& run_inputs(opts, start_state(opts), self.inputs@) == run_units(opts, cur, self.source@, self.units.rest())
+            &&& cur.not_modeled ==> cur.quit
+            &&& !cur.not_modeled ==> {
+                &&& r_top(e, cur.st)
+                &&& cur.quit == self.summary.quit
+                &&& (cur.errors > 0) == (self.summary.errors > 0)
+            }
         }
     }
-}
 
-/// A run leaves the specification's model only by stopping.
-proof fn lemma_units_stop(opts: Options, rs: RunState, src: Seq<u8>, us: Seq<Unit>)
-    requires
-        rs.not_modeled ==> rs.quit,
-    ensures
-        run_units(opts, rs, src, us).not_modeled ==> run_units(opts, rs, src, us).quit,
-    decreases us.len(),
-{
-    if us.len() > 0 && !rs.quit {
-        lemma_units_stop(opts, spec_run_unit(opts, rs, src, us[0]), src, us.drop_first());
+    /// A run with no input yet, for the evaluator `e`, which is to run every input.
+    pub fn new(e: &Evaluator) -> (r: Self)
+        ensures
+            r.wf(),
+            r.r_run(*e),
+            r.hyp_view() == e.is_initial_state(),
+            r.opts_view() == opts_of(*e),
+            r.inputs_view() == Seq::<Input>::empty(),
+            r.finished_view(),
+            r.summary_view() == (RunSummary { errors: 0, quit: false }),
+    {
+        let units = SourceUnits::new_ref(Vec::new());
+        proof {
+            bc_spec::lexer_lemmas::lemma_split_units(Seq::<u8>::empty());
+        }
+        let ghost opts = opts_of(*e);
+        proof { e.lemma_views(); }
+        let ghost hyp = e.is_initial_state();
+        let ghost inputs = Seq::<Input>::empty();
+        let ghost cur = start_state(opts);
+        let r = InputRun {
+            summary: RunSummary { errors: 0, quit: false },
+            units,
+            source: Vec::new(),
+            finished: true,
+            policy: e.extension_policy,
+            limit: e.max_depth,
+            opts: Ghost(opts),
+            hyp: Ghost(hyp),
+            inputs: Ghost(inputs),
+            cur: Ghost(cur),
+        };
+        proof {
+            assert(r.units.rest().len() == 0);
+            lemma_run_units_empty(opts, start_state(opts), r.source@, r.units.rest());
+        }
+        r
     }
-}
 
-/// The theorem of `run_source_ref`, over the inputs in order.
-proof fn lemma_sources(es: Seq<Evaluator>, ss: Seq<RunSummary>, opts: Options, rs: RunState, inputs: Seq<Input>)
-    requires
-        r_sources(es, ss, opts, rs, inputs),
-        r_top(es[0], rs.st),
-        !rs.quit,
-        !rs.not_modeled,
-    ensures
-        ({
-            let g = run_inputs(opts, rs, inputs);
-            !g.not_modeled ==> {
-                &&& r_top(es.last(), g.st)
-                &&& g.quit == (ss.len() > 0 && ss.last().quit)
-                &&& (g.errors > 0) == (rs.errors > 0 || any_errors(ss))
+    /// `start_input`: the next input, `text` named `source`. The theorem stops applying if the
+    /// current input has not ended.
+    pub(crate) fn start_input_ref(&mut self, text: Vec<u8>, source: Vec<u8>)
+        requires
+            old(self).wf(),
+            text@.len() < usize::MAX - 2,
+        ensures
+            final(self).wf(),
+            final(self).inputs_view() == old(self).inputs_view().push(Input { name: source@, text: text@ }),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && old(self).finished_view()),
+            final(self).summary_view() == old(self).summary_view(),
+            forall|e: Evaluator| old(self).r_run(e) ==> #[trigger] final(self).r_run(e),
+    {
+        let ghost i = Input { name: source@, text: text@ };
+        let ghost old_rest = self.units.rest();
+        let ghost old_source = self.source@;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost hyp = self.hyp@ && self.finished;
+        let ghost done = run_inputs(opts, start_state(opts), self.inputs@);
+        self.units = SourceUnits::new_ref(text);
+        self.source = source;
+        self.finished = false;
+        let ghost inputs = self.inputs@.push(i);
+        self.inputs = Ghost(inputs);
+        self.hyp = Ghost(hyp);
+        proof {
+            lemma_run_inputs_push(opts, start_state(opts), self.inputs@.drop_last(), i);
+            assert(self.inputs@.drop_last() =~= old(self).inputs@);
+            assert(self.units.rest() == split_units(i.text));
+            assert forall|e: Evaluator| old(self).r_run(e) implies #[trigger] self.r_run(e) by {
+                if hyp {
+                    // The current input has ended, so the state after it is `cur`.
+                    if old_rest.len() == 0 {
+                        lemma_run_units_empty(opts, cur, old_source, old_rest);
+                    } else {
+                        assert(old(self).summary.quit);
+                        assert(cur.quit);
+                        lemma_run_units_stop(opts, cur, old_source, old_rest);
+                    }
+                    assert(done == cur);
+                }
             }
-        }),
-    decreases ss.len(),
-{
-    if ss.len() > 0 {
-        let next = run_units(opts, rs, inputs[0].name, split_units(inputs[0].text));
-        lemma_run_inputs_step(opts, rs, inputs);
-        lemma_units_stop(opts, rs, inputs[0].name, split_units(inputs[0].text));
-        if next.quit {
-            assert(run_inputs(opts, next, inputs.drop_first()) == next);
-            if !next.not_modeled {
-                assert(ss[0].quit);
-                assert(es.last() == es[1]);
-                assert(ss.last() == ss[0]);
-                assert(any_errors(ss.drop_first()) == false);
-            }
-        } else if !next.not_modeled {
-            assert(!ss[0].quit);
-            lemma_sources(es.drop_first(), ss.drop_first(), opts, next, inputs.drop_first());
-            assert(es.drop_first().last() == es.last());
-            if ss.len() > 1 { assert(ss.drop_first().last() == ss.last()); }
-        } else {
-            assert(false);
         }
     }
+
+    /// `run_next_unit`: runs the next unit of the current input on `e`, or returns `None` once the
+    /// input has ended or `quit` was read.
+    pub(crate) fn run_next_unit_ref(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
+        requires
+            old(self).wf(),
+            old(e).inv(),
+        ensures
+            final(self).wf(),
+            final(e).inv(),
+            old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
+            final(self).inputs_view() == old(self).inputs_view(),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == old(self).hyp_view(),
+            r is None ==> final(self).finished_view(),
+            r is None ==> final(self).summary_view() == old(self).summary_view(),
+    {
+        if self.summary.quit {
+            self.finished = true;
+            return None;
+        }
+        let ghost e0 = *e;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost src = self.source@;
+        let ghost rest0 = self.units.rest();
+        let ghost s0 = self.summary;
+        let ghost hyp = self.r_run(e0) && self.hyp@;
+        let r = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, Ghost(opts), Ghost(cur));
+        match r {
+            None => {
+                self.finished = true;
+                None
+            },
+            Some(o) => {
+                let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, rest0[0]) };
+                let _ = self.summary.record(o);
+                self.finished = matches!(o, UnitOutcome::Quit);
+                self.cur = Ghost(next);
+                proof {
+                    if hyp {
+                        if cur.quit {
+                            lemma_run_units_stop(opts, cur, src, rest0);
+                            lemma_run_units_stop(opts, cur, src, self.units.rest());
+                        } else {
+                            lemma_run_units_first(opts, cur, src, rest0);
+                            assert(r_step_pre(e0, self.policy, self.limit, opts, cur));
+                        }
+                    }
+                }
+                Some(o)
+            },
+        }
+    }
+
+    /// Counts a unit that the front end ran without `run_next_unit` (`bc_clone`'s interactive
+    /// loop, or a unit that ended in an internal error); the theorem then no longer applies.
+    /// After `quit` the current input has ended.
+    pub fn record_unmodeled(&mut self, outcome: UnitOutcome)
+        ensures
+            old(self).wf() ==> final(self).wf(),
+            !final(self).hyp_view(),
+            final(self).inputs_view() == old(self).inputs_view(),
+    {
+        let _ = self.summary.record(outcome);
+        if matches!(outcome, UnitOutcome::Quit) {
+            self.finished = true;
+        }
+        let ghost no = false;
+        self.hyp = Ghost(no);
+    }
+
+    /// Counts the summary of units that the front end ran without `run_next_unit` (`bc_clone`'s
+    /// interactive loop); the theorem then no longer applies. After `quit` the current input has
+    /// ended.
+    pub fn record_unmodeled_summary(&mut self, later: RunSummary)
+        ensures
+            old(self).wf() ==> final(self).wf(),
+            !final(self).hyp_view(),
+            final(self).inputs_view() == old(self).inputs_view(),
+    {
+        let _ = self.summary.absorb(later);
+        if later.quit {
+            self.finished = true;
+        }
+        let ghost no = false;
+        self.hyp = Ghost(no);
+    }
+
+    /// Whether `quit` was read: no further input is to be run.
+    pub fn is_quit(&self) -> (r: bool)
+        ensures
+            r == self.summary_view().quit,
+    {
+        self.summary.quit
+    }
+
+    /// The failures and `quit` so far.
+    pub fn summary(&self) -> (r: RunSummary)
+        ensures
+            r == self.summary_view(),
+    {
+        self.summary
+    }
+
+    /// The exit status of `bc_clone` (`docs/COMPATIBILITY.md` §3.1): 0 if no unit failed and every
+    /// write to standard output succeeded (`write_failed` is false), 1 otherwise. Once the last
+    /// input has ended, under the theorem, `e`'s output and diagnostics and this status are
+    /// those of the specification's `run`.
+    #[allow(unused_variables, reason = "`e` is read only by the specification")]
+    pub fn exit_status(&self, e: &Evaluator, write_failed: bool) -> (res: i32)
+        ensures
+            res == 0 <==> (self.summary_view().errors == 0 && !write_failed),
+            res == 0 || res == 1,
+            ({
+                let g = run(self.opts_view(), self.inputs_view());
+                (self.wf() && self.r_run(*e) && self.hyp_view() && self.finished_view() && !g.not_modeled) ==> {
+                    &&& e.out_view() == g.stdout
+                    &&& e.err_view() == g.stderr
+                    &&& (res == 0 <==> (g.status == 0 && !write_failed))
+                }
+            }),
+    {
+        proof {
+            e.lemma_views();
+            let opts = self.opts@;
+            let cur = self.cur@;
+            if self.wf() && self.r_run(*e) && self.hyp@ && self.finished {
+                if self.units.rest().len() == 0 {
+                    lemma_run_units_empty(opts, cur, self.source@, self.units.rest());
+                } else {
+                    lemma_run_units_stop(opts, cur, self.source@, self.units.rest());
+                }
+                let g = run_inputs(opts, start_state(opts), self.inputs@);
+                assert(g == cur);
+                if !g.not_modeled {
+                    assert(r_state(Evaluator { eval_depth: 0, invocation_ibase: None, ..*e }, with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase)));
+                }
+            }
+        }
+        verified_cli_exit_status(self.summary.errors, write_failed)
+    }
 }
 
-/// The composition of the theorems. If evaluators start in the specification's initial state
-/// (`with_streams`, with `lemma_set_limit` for the nesting limit) and go through `run_source_ref`
-/// on the inputs in order, then the output, the diagnostics and the exit status are those of the
-/// specification's `run`, unless it leaves its model. The front ends' own loops are not proved
-/// to do this: the embedded targets call `run_source`, and `bc_clone` calls `run_next_unit` until
-/// `None` or `quit` for a file or piped input, and `push_line` and `run_unit` in the REPL.
-pub(crate) proof fn lemma_outcome(es: Seq<Evaluator>, ss: Seq<RunSummary>, opts: Options, inputs: Seq<Input>)
+/// `run_units` of no units leaves the state as it is.
+proof fn lemma_run_units_empty(opts: Options, rs: RunState, src: Seq<u8>, us: Seq<Unit>)
     requires
-        r_top(es[0], initial(opts.max_eval_depth)),
-        r_sources(es, ss, opts, RunState { st: initial(opts.max_eval_depth), errors: 0u64, quit: false, not_modeled: false }, inputs),
-        !run(opts, inputs).not_modeled,
+        us.len() == 0,
     ensures
-        out_log(&es.last().stdout_writer) == run(opts, inputs).stdout,
-        err_log(&es.last().stderr_writer) == run(opts, inputs).stderr,
-        run(opts, inputs).status == (if any_errors(ss) { 1u8 } else { 0u8 }),
+        run_units(opts, rs, src, us) == rs,
 {
-    let rs = RunState { st: initial(opts.max_eval_depth), errors: 0u64, quit: false, not_modeled: false };
-    lemma_sources(es, ss, opts, rs, inputs);
-    let g = run_inputs(opts, rs, inputs);
-    assert(r_state(Evaluator { eval_depth: 0, invocation_ibase: None, ..es.last() }, with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase)));
 }
 
 /// `run_units` stops at `quit`.
@@ -1522,6 +1765,101 @@ mod tests {
         for &text in SPLIT_CASES {
             assert_eq!(run_bytes(true, text), run_bytes(false, text), "{:?}", text);
         }
+    }
+
+    #[test]
+    fn input_run_runs_the_inputs_in_order() {
+        // Each input runs as `run_source` would run it on the same evaluator, until `quit`.
+        let inputs: [&[u8]; 4] = [b"a = 1\n1/0\n", b"a\n{ a + 1\n}\n", b"a\nquit\n7\n", b"9\n"];
+        let out = Shared::default();
+        let err = Shared::default();
+        let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
+        ev.configure(DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH, ExtensionPolicy::Allow);
+        let mut run = InputRun::new(&ev);
+        assert_eq!(run.exit_status(&ev, false), 0);
+        assert_eq!(run.run_next_unit(&mut ev), None);
+        let mut outcomes = Vec::new();
+        for (k, &text) in inputs.iter().enumerate() {
+            run.start_input(text.to_vec(), alloc::format!("f{k}").into_bytes());
+            while let Some(outcome) = run.run_next_unit(&mut ev) {
+                outcomes.push(outcome);
+            }
+            assert_eq!(run.run_next_unit(&mut ev), None);
+        }
+        assert_eq!(
+            outcomes,
+            [
+                UnitOutcome::Completed,
+                UnitOutcome::Failed,
+                UnitOutcome::Completed,
+                UnitOutcome::Completed,
+                UnitOutcome::Completed,
+                UnitOutcome::Quit,
+            ]
+        );
+        assert_eq!(
+            run.summary(),
+            RunSummary {
+                errors: 1,
+                quit: true
+            }
+        );
+        assert!(run.is_quit());
+        assert_eq!(run.exit_status(&ev, false), 1);
+
+        let out2 = Shared::default();
+        let err2 = Shared::default();
+        let mut ev2 = Evaluator::new(false, Box::new(out2.clone()), Box::new(err2.clone()));
+        for (k, &text) in inputs[..3].iter().enumerate() {
+            ev2.run_source(text, alloc::format!("f{k}").as_bytes());
+        }
+        assert_eq!(*out.0.borrow(), *out2.0.borrow());
+        assert_eq!(*err.0.borrow(), *err2.0.borrow());
+        assert_eq!(out.0.borrow().as_str(), "1\n2\n1\n");
+
+        // The exit status counts failed writes and units run outside, and `quit` ends the input.
+        let mut run = InputRun::new(&ev);
+        assert_eq!(run.exit_status(&ev, true), 1);
+        run.record_unmodeled(UnitOutcome::Completed);
+        assert_eq!(run.exit_status(&ev, false), 0);
+        run.record_unmodeled(UnitOutcome::Failed);
+        assert_eq!(
+            run.summary(),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        run.record_unmodeled_summary(RunSummary {
+            errors: 2,
+            quit: false,
+        });
+        assert_eq!(
+            run.summary(),
+            RunSummary {
+                errors: 3,
+                quit: false
+            }
+        );
+        run.start_input(b"1\n2\n".to_vec(), b"g".to_vec());
+        assert_eq!(run.run_next_unit(&mut ev), Some(UnitOutcome::Completed));
+        run.record_unmodeled_summary(RunSummary {
+            errors: 0,
+            quit: true,
+        });
+        assert_eq!(run.run_next_unit(&mut ev), None);
+        let mut run = InputRun::new(&ev);
+        run.record_unmodeled(UnitOutcome::Quit);
+        assert_eq!(
+            run.summary(),
+            RunSummary {
+                errors: 0,
+                quit: true
+            }
+        );
+        run.start_input(b"1\n".to_vec(), b"h".to_vec());
+        assert_eq!(run.run_next_unit(&mut ev), None);
+        assert_eq!(run.exit_status(&ev, false), 0);
     }
 
     #[test]

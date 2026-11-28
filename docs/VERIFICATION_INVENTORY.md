@@ -16,7 +16,7 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 293 | 80 | 55 | 0 | 25 | 0 | 0 | 365 | 17 | 0 |
+| `bc_core` | engine | 302 | 80 | 55 | 0 | 27 | 0 | 0 | 375 | 17 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 16 | 5 | 0 | 0 | 0 | 0 |
@@ -36,6 +36,8 @@ Every production function of the workspace and the examples belongs to one tier;
 | `driver::unverified::Evaluator::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::Evaluator::run_source` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::Evaluator::run_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `unit_beyond_the_limit_is_rejected_without_being_scanned` | boundary |
+| `driver::unverified::InputRun::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
+| `driver::unverified::InputRun::start_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
 | `driver::unverified::SourceUnits::new` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::UnitAccumulator::fmt` | `crates/bc_core/src/driver/unverified.rs` | Miri | `accumulator_debug_shows_its_lines` | fmt |
 | `driver::unverified::UnitAccumulator::push_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `accumulator_groups_continuations_and_blocks` | boundary |

@@ -18,11 +18,10 @@ use bc_core::verified_kernels::{
     CLI_ARG_END_OF_OPTIONS, CLI_ARG_FILE, CLI_ARG_OPT_CLUSTER, CLI_ARG_OPT_INVALID,
     CLI_PARSE_ERROR, CLI_PARSE_VERSION, CLI_POLICY_REJECT, CLI_POLICY_WARN,
     verified_cli_classify_arg, verified_cli_classify_option_char, verified_cli_exit_status,
-    verified_cli_initial_scale, verified_cli_is_interactive, verified_cli_option_letter_len,
-    verified_cli_parse_options,
+    verified_cli_is_interactive, verified_cli_option_letter_len, verified_cli_parse_options,
 };
 use bc_core::{
-    BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, RunSummary, STDIN_SOURCE, SourceUnits,
+    BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, InputRun, RunSummary, STDIN_SOURCE,
     UnitAccumulator, UnitOutcome,
 };
 
@@ -178,28 +177,31 @@ fn run_unit_guarded<T>(
 }
 
 // coverage: miri(test_non_interactive_block_errors, test_internal_panic_skips_only_its_own_unit); why: dyn, io
-/// Processes a complete file or standard-input text, continuing after errors until its end,
-/// `quit`, or a unit whose output could not be written (`out_status`; `docs/COMPATIBILITY.md`
-/// §3.1). Each unit is run by the proved `Evaluator::run_next_unit`, the step of
-/// `Evaluator::run_source`, guarded on its own.
+/// Processes a complete file or standard-input text as the next input of `run`, continuing
+/// after errors until its end, `quit`, or a unit whose output could not be written
+/// (`out_status`; `docs/COMPATIBILITY.md` §3.1). Each unit is run by the proved
+/// `InputRun::run_next_unit`, which decides when the input has ended, guarded on its own; a
+/// unit that panicked is counted as failed with `InputRun::record_unmodeled`.
 pub fn run_non_interactive_block(
     content: Vec<u8>,
     source: &[u8],
     evaluator: &mut Evaluator,
+    run: &mut InputRun,
     out_status: &WriteStatus,
-) -> RunSummary {
-    let mut summary = RunSummary::default();
-    let mut units = SourceUnits::new(content);
+) {
+    run.start_input(content, source.to_vec());
     while let Some(outcome) = run_unit_guarded(
         evaluator,
-        |ev| ev.run_next_unit(&mut units, source),
-        Some(UnitOutcome::Failed),
+        |ev| run.run_next_unit(ev).map(Ok),
+        Some(Err(UnitOutcome::Failed)),
     ) {
-        if summary.record(outcome) || out_status.failed() {
+        if let Err(failed) = outcome {
+            run.record_unmodeled(failed);
+        }
+        if out_status.failed() {
             break;
         }
     }
-    summary
 }
 
 // coverage: miri(test_run_repl_errors, test_output_that_cannot_be_written_stops_after_its_unit); why: io
@@ -333,16 +335,19 @@ where
         .collect();
     let out_status = WriteStatus::default();
     let mut evaluator = create_evaluator(math_enabled, stdout_writer, stderr_writer, &out_status);
-    evaluator.max_depth = MAX_DEPTH.load(Ordering::SeqCst);
-    evaluator.max_eval_depth = MAX_EVAL_DEPTH.load(Ordering::SeqCst);
-    evaluator.set_scale(verified_cli_initial_scale(math_enabled));
-    evaluator.extension_policy = extension_policy;
+    evaluator.configure(
+        MAX_DEPTH.load(Ordering::SeqCst),
+        MAX_EVAL_DEPTH.load(Ordering::SeqCst),
+        extension_policy,
+    );
 
     // The files in order, then standard input, until `quit` or a unit whose output could not
     // be written.
-    let mut summary = RunSummary::default();
-    let mut stopped = false;
+    let mut run = InputRun::new(&evaluator);
     for filename in files {
+        if run.is_quit() || out_status.failed() {
+            break;
+        }
         let Ok(bytes) = std::fs::read(filename) else {
             let stderr = evaluator.stderr_writer();
             let _ = stderr
@@ -351,20 +356,18 @@ where
                 .and_then(|()| stderr.write_str("\n"));
             return 1;
         };
-        let file = run_non_interactive_block(
+        run_non_interactive_block(
             bytes,
             filename.as_encoded_bytes(),
             &mut evaluator,
+            &mut run,
             &out_status,
         );
-        if summary.absorb(file) || out_status.failed() {
-            stopped = true;
-            break;
-        }
     }
-    if !stopped {
-        let input = if is_interactive {
-            run_interactive_loop(stdin_reader, &mut evaluator, &out_status)
+    if !run.is_quit() && !out_status.failed() {
+        if is_interactive {
+            let input = run_interactive_loop(stdin_reader, &mut evaluator, &out_status);
+            run.record_unmodeled_summary(input);
         } else {
             let mut bytes = Vec::new();
             if let Err(e) = stdin_reader.read_to_end(&mut bytes) {
@@ -375,9 +378,8 @@ where
                 );
                 return 1;
             }
-            run_non_interactive_block(bytes, STDIN_SOURCE, &mut evaluator, &out_status)
-        };
-        summary.absorb(input);
+            run_non_interactive_block(bytes, STDIN_SOURCE, &mut evaluator, &mut run, &out_status);
+        }
     }
     if let Some(error) = out_status.message() {
         let _ = writeln!(
@@ -386,7 +388,7 @@ where
             error
         );
     }
-    verified_cli_exit_status(summary.errors, out_status.failed())
+    run.exit_status(&evaluator, out_status.failed())
 }
 
 // coverage: miri(test_internal_panic_is_reported_and_counted); why: dyn
@@ -499,6 +501,18 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    /// Runs `content` as the only input of a new [`InputRun`], as `run_app` runs a file.
+    fn run_block(
+        content: Vec<u8>,
+        source: &[u8],
+        evaluator: &mut Evaluator,
+        out_status: &WriteStatus,
+    ) -> RunSummary {
+        let mut run = InputRun::new(evaluator);
+        run_non_interactive_block(content, source, evaluator, &mut run, out_status);
+        run.summary()
+    }
 
     /// The command line `bc ARGS...`.
     fn os_args(args: &[&str]) -> Vec<OsString> {
@@ -621,13 +635,16 @@ mod tests {
 
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary = run_non_interactive_block(
+        let mut run = InputRun::new(&evaluator);
+        run_non_interactive_block(
             content.as_bytes().to_vec(),
             b"test.bc",
             &mut evaluator,
+            &mut run,
             &WriteStatus::default(),
         );
-        assert_eq!(summary.errors, 1);
+        assert_eq!(run.summary().errors, 1);
+        assert_eq!(run.exit_status(&evaluator, false), 1);
 
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
         assert_eq!(err, "Runtime error (func=(main)): Divide by zero\n");
@@ -645,7 +662,7 @@ mod tests {
             buf: stderr_buf.clone(),
         };
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
-        let summary = run_non_interactive_block(
+        let summary = run_block(
             b"1 + 2\nquit\n3\n".to_vec(),
             b"test.bc",
             &mut evaluator,
@@ -698,14 +715,16 @@ mod tests {
             stderr,
             &WriteStatus::default(),
         );
-        let summary = run_non_interactive_block(
+        let mut run = InputRun::new(&evaluator);
+        run_non_interactive_block(
             b"1\n2\n3\n".to_vec(),
             b"test.bc",
             &mut evaluator,
+            &mut run,
             &WriteStatus::default(),
         );
-        assert_eq!(summary.errors, 1);
-        assert!(!summary.quit);
+        assert_eq!(run.summary().errors, 1);
+        assert!(!run.is_quit());
         assert_eq!(stdout_buf.lock().unwrap().as_slice(), b"1\n3\n");
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
         assert_eq!(err, "bc_clone: internal error: writer exploded\n");
@@ -739,7 +758,7 @@ mod tests {
             let summary = if interactive {
                 run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default())
             } else {
-                run_non_interactive_block(
+                run_block(
                     input.as_bytes().to_vec(),
                     STDIN_SOURCE,
                     &mut evaluator,
@@ -761,7 +780,7 @@ mod tests {
         };
         let mut evaluator =
             create_evaluator(false, PanickingWriter, stderr, &WriteStatus::default());
-        let summary = run_non_interactive_block(
+        let summary = run_block(
             b"1\n".to_vec(),
             b"test.bc",
             &mut evaluator,
@@ -813,7 +832,7 @@ mod tests {
             RunSummary::default()
         );
         assert_eq!(
-            run_non_interactive_block(
+            run_block(
                 b"1".to_vec(),
                 b"test.bc",
                 &mut evaluator,
@@ -1105,7 +1124,7 @@ mod tests {
         };
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
         evaluator.request_quit();
-        let summary = run_non_interactive_block(
+        let summary = run_block(
             b"1\n".to_vec(),
             b"test.bc",
             &mut evaluator,
@@ -1452,7 +1471,7 @@ mod tests {
             let summary = if interactive {
                 run_interactive_loop(&b"1\n1/0\n"[..], &mut evaluator, &status)
             } else {
-                run_non_interactive_block(b"1\n1/0\n".to_vec(), b"f", &mut evaluator, &status)
+                run_block(b"1\n1/0\n".to_vec(), b"f", &mut evaluator, &status)
             };
             assert_eq!(summary, RunSummary::default());
             assert!(status.failed());

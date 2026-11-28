@@ -54,7 +54,7 @@ mod unverified;
 mod trusted_dual;
 pub mod verified_kernels;
 
-pub use driver::{RunSummary, STDIN_SOURCE, SourceUnits, UnitAccumulator, UnitOutcome};
+pub use driver::{InputRun, RunSummary, STDIN_SOURCE, SourceUnits, UnitAccumulator, UnitOutcome};
 pub use error::{BcError, RuntimeError};
 pub use eval::{BcWriter, ErrWriter, Evaluator, WrappedStdout};
 pub use math::BCNum;

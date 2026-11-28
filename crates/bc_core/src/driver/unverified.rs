@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use super::{RunSummary, SourceUnits, UnitAccumulator, UnitOutcome};
+use super::{InputRun, RunSummary, SourceUnits, UnitAccumulator, UnitOutcome};
 use crate::eval::Evaluator;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin::Ghost;
@@ -58,6 +58,24 @@ impl UnitAccumulator {
     // coverage: miri(accumulator_groups_continuations_and_blocks); why: boundary
     pub fn push_line(&mut self, line: &[u8]) -> Option<(Vec<u8>, usize)> {
         self.push_line_ref(line)
+    }
+}
+
+impl InputRun {
+    /// Starts the next input, `text` named `source` in diagnostics (a file name, or
+    /// [`STDIN_SOURCE`]). `text` is bytes and need not be UTF-8.
+    #[verifier::external_body]
+    // coverage: miri(input_run_runs_the_inputs_in_order); why: boundary
+    pub fn start_input(&mut self, text: Vec<u8>, source: Vec<u8>) {
+        self.start_input_ref(text, source)
+    }
+
+    /// Runs the next unit of the current input on `evaluator`, or returns `None` once the input
+    /// has ended or `quit` was read. A front end calls this until `None`.
+    #[verifier::external_body]
+    // coverage: miri(input_run_runs_the_inputs_in_order); why: boundary
+    pub fn run_next_unit(&mut self, evaluator: &mut Evaluator) -> Option<UnitOutcome> {
+        self.run_next_unit_ref(evaluator)
     }
 }
 
