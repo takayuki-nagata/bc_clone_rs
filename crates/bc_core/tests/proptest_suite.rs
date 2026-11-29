@@ -9,9 +9,13 @@
 use bc_core::verified_kernels::{
     verified_m5stamp_stack_within_budget, verified_repl_block_completeness,
 };
-use bc_core::{BCNum, Evaluator, Lexer, Parser, STDIN_SOURCE, UnitAccumulator};
+use bc_core::{
+    BCNum, BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, InputRun, Lexer, Parser,
+    RunSummary, STDIN_SOURCE, UnitAccumulator, UnitOutcome,
+};
 use num_bigint::BigInt;
 use proptest::prelude::*;
+use std::sync::{Arc, Mutex};
 
 fn pow10(n: usize) -> BigInt {
     BigInt::from(10).pow(n as u32)
@@ -20,6 +24,44 @@ fn pow10(n: usize) -> BigInt {
 /// Compares numeric value and scale (the coefficient representation must match exactly).
 fn same(actual: &BCNum, expected: &BCNum) -> bool {
     actual.scale == expected.scale && actual.coeff == expected.coeff
+}
+
+/// A writer whose text the test reads afterwards.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<String>>);
+
+impl core::fmt::Write for Shared {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0.lock().map_err(|_| core::fmt::Error)?.push_str(s);
+        Ok(())
+    }
+}
+
+impl BcWriter for Shared {}
+
+/// Runs `text` as standard input through an `InputRun`, as a whole text or line by line, and
+/// returns the outcomes, the output, the diagnostics and the summary.
+fn run_stdin(text: &[u8], by_lines: bool) -> (Vec<UnitOutcome>, String, String, RunSummary) {
+    let out = Shared::default();
+    let err = Shared::default();
+    let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
+    ev.configure(DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH, ExtensionPolicy::Allow);
+    let mut run = InputRun::new(&ev);
+    let mut outcomes = Vec::new();
+    if by_lines {
+        run.start_line_input(STDIN_SOURCE.to_vec());
+        for line in text.split_inclusive(|&b| b == b'\n') {
+            outcomes.extend(run.run_line(&mut ev, line));
+        }
+    } else {
+        run.start_input(text.to_vec(), STDIN_SOURCE.to_vec());
+    }
+    while let Some(outcome) = run.run_next_unit(&mut ev) {
+        outcomes.push(outcome);
+    }
+    let out = out.0.lock().map(|s| s.clone()).unwrap_or_default();
+    let err = err.0.lock().map(|s| s.clone()).unwrap_or_default();
+    (outcomes, out, err, run.summary())
 }
 
 /// Programs mixing every statement kind with bounded loops, recursion, arrays, registers, and
@@ -116,6 +158,22 @@ proptest! {
 }
 
 proptest! {
+    /// A standard input given line by line (`InputRun::run_line`, as `bc_clone`'s interactive
+    /// loop gives it) runs as the whole text does.
+    #[test]
+    fn prop_a_line_input_runs_as_its_text(
+        pieces in prop::collection::vec(
+            prop::sample::select(vec![
+                &b"1"[..], b"x = 2", b"x", b"1/0", b"@", b"quit", b"{", b"}", b"/*", b"*/",
+                b"\"", b"\\", b"\r", b"\n", b"\n", b"\n", b";", b" ", b"\xff",
+            ]),
+            0..40,
+        )
+    ) {
+        let text = pieces.concat();
+        prop_assert_eq!(run_stdin(&text, false), run_stdin(&text, true));
+    }
+
     /// `push_line` scans each line once, and its answers are those of scanning the whole
     /// accumulated text at every line, including lines that do not end in a newline.
     #[test]

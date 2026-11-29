@@ -437,26 +437,6 @@ fn proof_run_summary_record() {
     }
 }
 
-/// `RunSummary::absorb` adds the failures without overflow, records `quit`, and stops exactly
-/// when the later input ended with `quit`, for every pair of summaries.
-#[kani::proof]
-fn proof_run_summary_absorb() {
-    use crate::RunSummary;
-    let before = RunSummary {
-        errors: kani::any(),
-        quit: kani::any(),
-    };
-    let later = RunSummary {
-        errors: kani::any(),
-        quit: kani::any(),
-    };
-    let mut after = before;
-    let stop = after.absorb(later);
-    assert_eq!(stop, later.quit);
-    assert_eq!(after.quit, before.quit || later.quit);
-    assert_eq!(after.errors, before.errors.saturating_add(later.errors));
-}
-
 /// `verified_cli_parse_options` over symbolic command lines of up to 5 entries, against a
 /// direct statement of its rules: the first invalid option or `-v` ends the reading, `-l`
 /// enables the math library, `-s` wins over `-w`, and nothing else changes the state.

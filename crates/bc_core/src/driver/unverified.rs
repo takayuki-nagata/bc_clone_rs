@@ -70,8 +70,28 @@ impl InputRun {
         self.start_input_ref(text, source)
     }
 
+    /// Starts the next input, named `source` in diagnostics, whose lines are then given one at a
+    /// time with [`InputRun::run_line`] (an interactive standard input). Its end is marked by
+    /// calling [`InputRun::run_next_unit`] until `None`.
+    #[verifier::external_body]
+    // coverage: miri(a_line_input_runs_as_its_text); why: boundary
+    pub fn start_line_input(&mut self, source: Vec<u8>) {
+        self.start_line_input_ref(source)
+    }
+
+    /// Gives the next line of the current line input (with its trailing newline, if any; bytes,
+    /// not necessarily UTF-8) and runs the unit it completes on `evaluator`, if any. Returns
+    /// `None` when the line completes no unit, after `quit`, or when the current input is not a
+    /// line input still taking lines.
+    #[verifier::external_body]
+    // coverage: miri(a_line_input_runs_as_its_text); why: boundary
+    pub fn run_line(&mut self, evaluator: &mut Evaluator, line: &[u8]) -> Option<UnitOutcome> {
+        self.run_line_ref(evaluator, line)
+    }
+
     /// Runs the next unit of the current input on `evaluator`, or returns `None` once the input
-    /// has ended or `quit` was read. A front end calls this until `None`.
+    /// has ended or `quit` was read. A front end calls this until `None`; for a line input, this
+    /// ends the input and runs the lines left over.
     #[verifier::external_body]
     // coverage: miri(input_run_runs_the_inputs_in_order); why: boundary
     pub fn run_next_unit(&mut self, evaluator: &mut Evaluator) -> Option<UnitOutcome> {

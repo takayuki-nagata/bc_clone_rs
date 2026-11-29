@@ -21,8 +21,7 @@ use bc_core::verified_kernels::{
     verified_cli_is_interactive, verified_cli_option_letter_len, verified_cli_parse_options,
 };
 use bc_core::{
-    BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, InputRun, RunSummary, STDIN_SOURCE,
-    UnitAccumulator, UnitOutcome,
+    BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, InputRun, STDIN_SOURCE, UnitOutcome,
 };
 
 /// The first error of writing to a stream, shared by the stream's [`IoWriter`] and the front
@@ -204,41 +203,52 @@ pub fn run_non_interactive_block(
     }
 }
 
-// coverage: miri(test_run_repl_errors, test_output_that_cannot_be_written_stops_after_its_unit); why: io
-/// Runs the interactive REPL, reading and executing one unit at a time, until the end of the
-/// input, `quit`, or a unit whose output could not be written (`out_status`).
+// coverage: miri(test_run_interactive_loop_continues_the_run, test_output_that_cannot_be_written_stops_after_its_unit, test_internal_panic_in_the_repl_skips_only_its_own_unit); why: io
+/// Runs the interactive REPL as the next input of `run`, reading one line at a time and running
+/// each unit as soon as its last line has been read, until the end of the input, `quit`, or a
+/// unit whose output could not be written (`out_status`). Each line is given to the proved
+/// `InputRun::run_line`, and the end of the input to `InputRun::run_next_unit`, each guarded on
+/// its own; a unit that panicked is counted as failed with `InputRun::record_unmodeled`. A read
+/// error ends the input.
 pub fn run_interactive_loop<R: BufRead>(
     mut reader: R,
     evaluator: &mut Evaluator,
+    run: &mut InputRun,
     out_status: &WriteStatus,
-) -> RunSummary {
-    let mut summary = RunSummary::default();
-    let mut acc = UnitAccumulator::new();
-
+) {
+    run.start_line_input(STDIN_SOURCE.to_vec());
     loop {
         let mut bytes = Vec::new();
         match reader.read_until(b'\n', &mut bytes) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if let Some((unit, first_line)) = acc.push_line(&bytes)
-            && (summary.record(run_unit_guarded(
-                evaluator,
-                |ev| ev.run_unit(&unit, STDIN_SOURCE, first_line),
-                UnitOutcome::Failed,
-            )) || out_status.failed())
-        {
-            return summary;
+        if let Some(outcome) = run_unit_guarded(
+            evaluator,
+            |ev| run.run_line(ev, &bytes).map(Ok),
+            Some(Err(UnitOutcome::Failed)),
+        ) {
+            if let Err(failed) = outcome {
+                run.record_unmodeled(failed);
+            }
+            // After `quit` the input has ended; after a failed write nothing more is run.
+            if run.is_quit() || out_status.failed() {
+                return;
+            }
         }
     }
-    if let Some((unit, first_line)) = acc.finish() {
-        summary.record(run_unit_guarded(
-            evaluator,
-            |ev| ev.run_unit(&unit, STDIN_SOURCE, first_line),
-            UnitOutcome::Failed,
-        ));
+    while let Some(outcome) = run_unit_guarded(
+        evaluator,
+        |ev| run.run_next_unit(ev).map(Ok),
+        Some(Err(UnitOutcome::Failed)),
+    ) {
+        if let Err(failed) = outcome {
+            run.record_unmodeled(failed);
+        }
+        if out_status.failed() {
+            break;
+        }
     }
-    summary
 }
 
 /// Where an entry of the classified command line came from (`run_app`).
@@ -366,8 +376,7 @@ where
     }
     if !run.is_quit() && !out_status.failed() {
         if is_interactive {
-            let input = run_interactive_loop(stdin_reader, &mut evaluator, &out_status);
-            run.record_unmodeled_summary(input);
+            run_interactive_loop(stdin_reader, &mut evaluator, &mut run, &out_status);
         } else {
             let mut bytes = Vec::new();
             if let Err(e) = stdin_reader.read_to_end(&mut bytes) {
@@ -500,6 +509,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bc_core::RunSummary;
     use std::io::Read;
 
     /// Runs `content` as the only input of a new [`InputRun`], as `run_app` runs a file.
@@ -511,6 +521,18 @@ mod tests {
     ) -> RunSummary {
         let mut run = InputRun::new(evaluator);
         run_non_interactive_block(content, source, evaluator, &mut run, out_status);
+        run.summary()
+    }
+
+    /// Runs `reader` as the only input of a new [`InputRun`], as `run_app` runs an interactive
+    /// standard input.
+    fn repl<R: BufRead>(
+        reader: R,
+        evaluator: &mut Evaluator,
+        out_status: &WriteStatus,
+    ) -> RunSummary {
+        let mut run = InputRun::new(evaluator);
+        run_interactive_loop(reader, evaluator, &mut run, out_status);
         run.summary()
     }
 
@@ -582,12 +604,54 @@ mod tests {
 
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary =
-            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let summary = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert_eq!(summary, RunSummary::default());
 
         let out = String::from_utf8(stdout_buf.lock().unwrap().clone()).unwrap();
         assert_eq!(out, "3\n3\n");
+    }
+
+    #[test]
+    fn test_run_interactive_loop_continues_the_run() {
+        // After a file, the interactive input is the next input of the same run: it sees the
+        // file's variables, its failures count in the exit status, and `quit` ends it.
+        let _guard = TEST_MUTEX.lock().unwrap();
+        let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stdout = TestWriter {
+            buf: stdout_buf.clone(),
+        };
+        let mut evaluator = create_evaluator(false, stdout, Vec::new(), &WriteStatus::default());
+        let mut run = InputRun::new(&evaluator);
+        let status = WriteStatus::default();
+        run_non_interactive_block(b"a = 4\n".to_vec(), b"f", &mut evaluator, &mut run, &status);
+        run_interactive_loop(
+            &b"a\n1/0\n{ a\n}\nquit\n5\n"[..],
+            &mut evaluator,
+            &mut run,
+            &status,
+        );
+        assert_eq!(
+            run.summary(),
+            RunSummary {
+                errors: 1,
+                quit: true
+            }
+        );
+        assert_eq!(run.exit_status(&evaluator, false), 1);
+        // The lines left at the end of the input are its last unit, here an incomplete one.
+        let mut run2 = InputRun::new(&evaluator);
+        run_interactive_loop(&b"a\n{ a"[..], &mut evaluator, &mut run2, &status);
+        assert_eq!(
+            run2.summary(),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        assert_eq!(
+            String::from_utf8(stdout_buf.lock().unwrap().clone()).unwrap(),
+            "4\n4\n4\n"
+        );
     }
 
     #[test]
@@ -606,8 +670,7 @@ mod tests {
 
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
-        let summary =
-            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let summary = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert_eq!(summary.errors, 3);
 
         let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
@@ -731,6 +794,32 @@ mod tests {
     }
 
     #[test]
+    fn test_internal_panic_in_the_repl_skips_only_its_own_unit() {
+        // A unit that panics, as a line or as the lines left at the end of the input.
+        let _guard = TEST_MUTEX.lock().unwrap();
+        for (input, out) in [(&b"1\n2\n3\n"[..], &b"1\n3\n"[..]), (b"1\n2", b"1\n")] {
+            let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stderr = TestWriter {
+                buf: stderr_buf.clone(),
+            };
+            let mut evaluator = create_evaluator(
+                false,
+                PanicOnTwo(stdout_buf.clone()),
+                stderr,
+                &WriteStatus::default(),
+            );
+            let mut run = InputRun::new(&evaluator);
+            run_interactive_loop(input, &mut evaluator, &mut run, &WriteStatus::default());
+            assert_eq!(run.summary().errors, 1);
+            assert!(!run.is_quit());
+            assert_eq!(stdout_buf.lock().unwrap().as_slice(), out);
+            let err = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
+            assert_eq!(err, "bc_clone: internal error: writer exploded\n");
+        }
+    }
+
+    #[test]
     fn test_quit_in_a_file_after_an_error_exits_with_status_1() {
         let _guard = TEST_MUTEX.lock().unwrap();
         let path = std::env::temp_dir().join(format!("bc_clone_quit_{}.bc", std::process::id()));
@@ -756,7 +845,7 @@ mod tests {
                 create_evaluator(false, Vec::new(), stderr, &WriteStatus::default());
             let input = "1\n{ 2\n";
             let summary = if interactive {
-                run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default())
+                repl(input.as_bytes(), &mut evaluator, &WriteStatus::default())
             } else {
                 run_block(
                     input.as_bytes().to_vec(),
@@ -828,7 +917,7 @@ mod tests {
         reader.consume(0);
 
         assert_eq!(
-            run_interactive_loop(reader, &mut evaluator, &WriteStatus::default()),
+            repl(reader, &mut evaluator, &WriteStatus::default()),
             RunSummary::default()
         );
         assert_eq!(
@@ -866,7 +955,7 @@ mod tests {
 
         // Pass lines that end in backslash-newline and quit (covers lines 288 and 317)
         let input = "a = 5 \\\n+ 10\na\nquit\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let _ = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -1148,8 +1237,7 @@ mod tests {
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
         evaluator.request_quit();
         let input = "1\n";
-        let summary =
-            run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let summary = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
         assert!(summary.quit);
     }
 
@@ -1167,7 +1255,7 @@ mod tests {
         let mut evaluator = create_evaluator(false, stdout, stderr, &WriteStatus::default());
 
         let input = "a = 5 \\\r\n+ 10\r\na\r\nquit\r\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let _ = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -1189,7 +1277,7 @@ mod tests {
 
         // Evaluate 10^80 to test 70-character POSIX line wrapping and ibase > 16 warning
         let input = "scale = 0\n10^80\nibase = 17\n";
-        let _ = run_interactive_loop(input.as_bytes(), &mut evaluator, &WriteStatus::default());
+        let _ = repl(input.as_bytes(), &mut evaluator, &WriteStatus::default());
 
         let out_bytes = stdout_buf.lock().unwrap().clone();
         let out_str = String::from_utf8(out_bytes).unwrap();
@@ -1469,7 +1557,9 @@ mod tests {
             let status = WriteStatus::default();
             let mut evaluator = create_evaluator(false, FullWriter, Vec::new(), &status);
             let summary = if interactive {
-                run_interactive_loop(&b"1\n1/0\n"[..], &mut evaluator, &status)
+                let mut run = InputRun::new(&evaluator);
+                run_interactive_loop(&b"1\n1/0\n"[..], &mut evaluator, &mut run, &status);
+                run.summary()
             } else {
                 run_block(b"1\n1/0\n".to_vec(), b"f", &mut evaluator, &status)
             };

@@ -105,6 +105,10 @@ type SpecInputs = Seq<Input>;
 #[cfg(not(verus_keep_ghost))]
 type SpecInputs = ();
 #[cfg(verus_keep_ghost)]
+type SpecBytes = Seq<u8>;
+#[cfg(not(verus_keep_ghost))]
+type SpecBytes = ();
+#[cfg(verus_keep_ghost)]
 type SpecExt = Seq<ExtUse>;
 #[cfg(not(verus_keep_ghost))]
 type SpecExt = ();
@@ -563,25 +567,6 @@ impl RunSummary {
                 true
             },
         }
-    }
-
-    /// Adds the summary of a later input (`bc_clone` runs its files and then standard input):
-    /// the failures are added (at most `usize::MAX`), and `quit` is recorded. Returns `true`
-    /// when processing must stop, that is when that input ended with `quit`.
-    pub fn absorb(&mut self, later: RunSummary) -> (stop: bool)
-        ensures
-            stop == later.quit,
-            final(self).quit == (old(self).quit || later.quit),
-            final(self).errors == (if old(self).errors + later.errors <= usize::MAX {
-                (old(self).errors + later.errors) as usize } else { usize::MAX }),
-    {
-        if later.errors <= usize::MAX - self.errors {
-            self.errors += later.errors;
-        } else {
-            self.errors = usize::MAX;
-        }
-        self.quit = self.quit || later.quit;
-        later.quit
     }
 }
 
@@ -1264,20 +1249,69 @@ proof fn lemma_run_inputs_push(opts: Options, rs: RunState, xs: Seq<Input>, i: I
     }
 }
 
+/// One step of splitting a text that goes on with `s` after the line `line`: the step of the
+/// accumulator (`acc_step`) is the first step of `split_units_from`. A line that does not end
+/// with a newline is the last one (`s` is empty).
+proof fn lemma_line_step(a0: UnitAccumulator, a1: UnitAccumulator, line: Seq<u8>, r: Option<(Vec<u8>, usize)>, s: Seq<u8>)
+    requires
+        line.len() > 0,
+        forall|k: int| 0 <= k < line.len() - 1 ==> line[k] != 10u8,
+        line[line.len() - 1] == 10u8 || s.len() == 0,
+        acc_step(a0, a1, line, r),
+    ensures
+        split_units_from(line + s, a0.buf_view(), a0.start_view(), a0.next_view(), seq![]) == match r {
+            Some(u) => seq![unit_of(u)] + split_units_from(s, a1.buf_view(), a1.start_view(), a1.next_view(), seq![]),
+            None => split_units_from(s, a1.buf_view(), a1.start_view(), a1.next_view(), seq![]),
+        },
+{
+    let t = line + s;
+    let end = line.len() as int;
+    assert forall|k: int| 0 <= k < end - 1 implies t[k] != 10u8 by {
+        assert(t[k] == line[k]);
+    }
+    assert(t[end - 1] == line[end - 1]);
+    lemma_take_line(t, 0, end);
+    assert(t.skip(0) =~= t);
+    assert(t.subrange(0, end) =~= line);
+    assert(t.skip(end) =~= s);
+    assert(take_line(t) == (line, s));
+    assert(t.len() > 0);
+    let b2 = a0.buf_view().add(line);
+    if !unit_pending(b2) {
+        assert(a1.buf_view() =~= Seq::<u8>::empty());
+        let x = Unit { text: b2, line: a1.start_view() };
+        lemma_split_out(s, seq![], a1.start_view(), a1.next_view(), seq![x]);
+        assert(Seq::<Unit>::empty().push(x) =~= seq![x]);
+    }
+}
+
 /// The run of `bc_clone` over its inputs (the file operands in order, then standard input), one
 /// unit at a time: what has to be done between the units, and the exit status.
 ///
-/// A front end starts each input with `start_input` and calls `run_next_unit` until it returns
-/// `None` (the input has ended, or `quit` was read), guarding each call on its own if it likes.
+/// A front end starts each input with `start_input` (a whole text) or `start_line_input` (a
+/// text given line by line with `run_line`, such as an interactive standard input), and calls
+/// `run_next_unit` until it returns `None` (the input has ended, or `quit` was read), guarding
+/// each call on its own if it likes. For a line input, `run_next_unit` marks the end of the
+/// input: it runs the lines left over, which do not form a complete unit.
+///
 /// Its theorem: if the evaluator started in the specification's initial state (`Evaluator::new`
 /// and `configure`) and the front end did nothing else to it, then once the last input has
 /// ended, the output, the diagnostics and the exit status (`exit_status`) are those of the
-/// specification's `run` on the inputs started, unless it leaves its model. A unit run outside
-/// (`record_unmodeled`) is counted, but the theorem no longer applies.
+/// specification's `run` on the inputs started, unless it leaves its model. The text of a line
+/// input is its lines one after another; the theorem stops applying if a line is empty, has a
+/// newline before its end, or follows one that does not end with a newline, or if the line count
+/// saturates (`takes_line`; `run_line` ensures that it goes on applying otherwise). A
+/// unit run outside (`record_unmodeled`) is counted, but the theorem no longer applies.
 pub struct InputRun {
     summary: RunSummary,
     units: SourceUnits,
+    /// The lines of the current line input that do not form a unit yet.
+    lines: UnitAccumulator,
     source: Vec<u8>,
+    /// The current input is given line by line (`start_line_input`).
+    by_lines: bool,
+    /// The current line input still takes lines: its end has not been reached.
+    open: bool,
     /// The current input has ended, or `quit` was read.
     finished: bool,
     policy: ExtensionPolicy,
@@ -1285,21 +1319,32 @@ pub struct InputRun {
     #[allow(dead_code, reason = "a ghost field, read only by the specification")]
     opts: Ghost<SpecOptions>,
     /// The theorem applies: the first evaluator corresponded to the initial state, every input
-    /// was started after the previous one ended, and no unit was run outside.
+    /// was started after the previous one ended, every line given was a line, and no unit was
+    /// run outside.
     hyp: Ghost<bool>,
     inputs: Ghost<SpecInputs>,
     /// The specification's state after the units run so far.
     cur: Ghost<SpecRun>,
+    /// The lines given so far to the current line input.
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    seen: Ghost<SpecBytes>,
+    /// Those lines end at the start of a line: there are none, or the last ends with a newline.
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    at_start: Ghost<bool>,
 }
 
 impl InputRun {
     /// The structure that every method keeps.
     pub closed spec fn wf(self) -> bool {
         &&& self.units.inv()
-        &&& self.finished ==> (self.summary.quit || self.units.rest().len() == 0)
+        &&& self.lines.inv()
+        &&& self.open ==> self.by_lines
+        &&& (self.open && !self.summary.quit) ==> !self.finished
+        &&& self.by_lines ==> self.inputs@.len() > 0 && self.inputs@.last() == (Input { name: self.source@, text: self.seen@ })
+        &&& self.finished ==> (self.summary.quit || self.rest_with(seq![]).len() == 0)
     }
 
-    /// The inputs started so far.
+    /// The inputs started so far, with the current one as given so far.
     pub closed spec fn inputs_view(self) -> Seq<Input> {
         self.inputs@
     }
@@ -1324,22 +1369,94 @@ impl InputRun {
         self.summary
     }
 
+    /// The current input takes lines (`run_line`): it is a line input whose end has not been
+    /// reached, and `quit` was not read.
+    pub closed spec fn line_open(self) -> bool {
+        self.by_lines && self.open && !self.summary.quit
+    }
+
+    /// `line` goes on with the current line input as the theorem needs: it is a line (not empty,
+    /// with no newline before its end), the lines before it end with a newline, and neither the
+    /// line count nor the length of the pending lines saturates.
+    pub closed spec fn takes_line(self, line: Seq<u8>) -> bool {
+        &&& self.line_open()
+        &&& self.at_start@
+        &&& self.lines.next_ok(0)
+        &&& self.lines.buf_view().len() + line.len() < usize::MAX
+        &&& line.len() > 0
+        &&& forall|k: int| 0 <= k < line.len() - 1 ==> line[k] != 10u8
+    }
+
+    /// The length of the lines of the current line input that do not form a unit yet.
+    pub closed spec fn pending_len(self) -> int {
+        self.lines.buf_view().len() as int
+    }
+
+    /// The line count of the current line input can grow by `n` more lines without saturating.
+    pub closed spec fn counts_lines(self, n: int) -> bool {
+        self.lines.next_ok(n)
+    }
+
+    /// The inputs, if the current one goes on with `s` after what it has been given so far.
+    closed spec fn inputs_with(self, s: Seq<u8>) -> Seq<Input> {
+        if self.by_lines {
+            self.inputs@.drop_last().push(Input { name: self.source@, text: self.seen@ + s })
+        } else {
+            self.inputs@
+        }
+    }
+
+    /// The units of the current input not yet run, if it goes on with `s`.
+    closed spec fn rest_with(self, s: Seq<u8>) -> Seq<Unit> {
+        if self.by_lines {
+            split_units_from(s, self.lines.buf_view(), self.lines.start_view(), self.lines.next_view(), seq![])
+        } else {
+            self.units.rest()
+        }
+    }
+
+    /// The current input may still go on with `s`.
+    closed spec fn may_follow(self, s: Seq<u8>) -> bool {
+        s.len() == 0 || (self.by_lines && self.open && self.at_start@)
+    }
+
     /// The run corresponds to the specification's on the inputs started so far, with the
     /// evaluator `e`: the specification's state `cur` after the units run so far, followed by the
-    /// units of the current input not yet run, gives the specification's `run_inputs`.
+    /// units of the current input not yet run, gives the specification's `run_inputs`, whatever
+    /// a line input is still given.
     pub closed spec fn r_run(self, e: Evaluator) -> bool {
-        let opts = self.opts@;
-        let cur = self.cur@;
         self.hyp@ ==> {
-            &&& r_settings(self.policy, self.limit, opts)
-            &&& self.limit < usize::MAX - 2
-            &&& run_inputs(opts, start_state(opts), self.inputs@) == run_units(opts, cur, self.source@, self.units.rest())
-            &&& cur.not_modeled ==> cur.quit
-            &&& !cur.not_modeled ==> {
-                &&& r_top(e, cur.st)
-                &&& cur.quit == self.summary.quit
-                &&& (cur.errors > 0) == (self.summary.errors > 0)
-            }
+            &&& self.r_cur(e)
+            &&& forall|s: Seq<u8>| #[trigger] self.may_follow(s) ==>
+                run_inputs(self.opts@, start_state(self.opts@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s))
+        }
+    }
+
+    /// The settings correspond to the specification's options, and the evaluator `e` and the
+    /// summary to the specification's state `cur` after the units run so far.
+    closed spec fn r_cur(self, e: Evaluator) -> bool {
+        let cur = self.cur@;
+        &&& r_settings(self.policy, self.limit, self.opts@)
+        &&& self.limit < usize::MAX - 2
+        &&& cur.not_modeled ==> cur.quit
+        &&& !cur.not_modeled ==> {
+            &&& r_top(e, cur.st)
+            &&& cur.quit == self.summary.quit
+            &&& (cur.errors > 0) == (self.summary.errors > 0)
+        }
+    }
+
+    /// The current input as given so far is the last input.
+    proof fn lemma_with_empty(self)
+        requires
+            self.wf(),
+        ensures
+            self.inputs_with(seq![]) == self.inputs@,
+            self.may_follow(seq![]),
+    {
+        if self.by_lines {
+            assert(self.seen@ + Seq::<u8>::empty() =~= self.seen@);
+            assert(self.inputs@.drop_last().push(self.inputs@.last()) =~= self.inputs@);
         }
     }
 
@@ -1363,10 +1480,15 @@ impl InputRun {
         let ghost hyp = e.is_initial_state();
         let ghost inputs = Seq::<Input>::empty();
         let ghost cur = start_state(opts);
+        let ghost seen = Seq::<u8>::empty();
+        let ghost at_start = true;
         let r = InputRun {
             summary: RunSummary { errors: 0, quit: false },
             units,
+            lines: UnitAccumulator::new(),
             source: Vec::new(),
+            by_lines: false,
+            open: false,
             finished: true,
             policy: e.extension_policy,
             limit: e.max_depth,
@@ -1374,10 +1496,14 @@ impl InputRun {
             hyp: Ghost(hyp),
             inputs: Ghost(inputs),
             cur: Ghost(cur),
+            seen: Ghost(seen),
+            at_start: Ghost(at_start),
         };
         proof {
             assert(r.units.rest().len() == 0);
             lemma_run_units_empty(opts, start_state(opts), r.source@, r.units.rest());
+            assert forall|s: Seq<u8>| #[trigger] r.may_follow(s) implies
+                run_inputs(opts, start_state(opts), r.inputs_with(s)) == run_units(opts, cur, r.source@, r.rest_with(s)) by {}
         }
         r
     }
@@ -1397,14 +1523,17 @@ impl InputRun {
             forall|e: Evaluator| old(self).r_run(e) ==> #[trigger] final(self).r_run(e),
     {
         let ghost i = Input { name: source@, text: text@ };
-        let ghost old_rest = self.units.rest();
+        let ghost old_rest = self.rest_with(seq![]);
         let ghost old_source = self.source@;
         let ghost opts = self.opts@;
         let ghost cur = self.cur@;
         let ghost hyp = self.hyp@ && self.finished;
         let ghost done = run_inputs(opts, start_state(opts), self.inputs@);
+        proof { self.lemma_with_empty(); }
         self.units = SourceUnits::new_ref(text);
         self.source = source;
+        self.by_lines = false;
+        self.open = false;
         self.finished = false;
         let ghost inputs = self.inputs@.push(i);
         self.inputs = Ghost(inputs);
@@ -1415,6 +1544,7 @@ impl InputRun {
             assert(self.units.rest() == split_units(i.text));
             assert forall|e: Evaluator| old(self).r_run(e) implies #[trigger] self.r_run(e) by {
                 if hyp {
+                    assert(old(self).may_follow(seq![]));
                     // The current input has ended, so the state after it is `cur`.
                     if old_rest.len() == 0 {
                         lemma_run_units_empty(opts, cur, old_source, old_rest);
@@ -1424,13 +1554,221 @@ impl InputRun {
                         lemma_run_units_stop(opts, cur, old_source, old_rest);
                     }
                     assert(done == cur);
+                    assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                        run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {}
                 }
             }
         }
     }
 
+    /// `start_line_input`: the next input, named `source`, whose lines are given by `run_line`.
+    /// The theorem stops applying if the current input has not ended.
+    pub(crate) fn start_line_input_ref(&mut self, source: Vec<u8>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).inputs_view() == old(self).inputs_view().push(Input { name: source@, text: seq![] }),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && old(self).finished_view()),
+            final(self).summary_view() == old(self).summary_view(),
+            final(self).line_open() == !old(self).summary_view().quit,
+            forall|line: Seq<u8>| (final(self).line_open() && 0 < line.len() < usize::MAX && forall|k: int| 0 <= k < line.len() - 1 ==> line[k] != 10u8)
+                ==> #[trigger] final(self).takes_line(line),
+            final(self).pending_len() == 0,
+            forall|n: int| 1 + n < usize::MAX ==> #[trigger] final(self).counts_lines(n),
+            forall|e: Evaluator| old(self).r_run(e) ==> #[trigger] final(self).r_run(e),
+    {
+        let ghost i = Input { name: source@, text: seq![] };
+        let ghost old_rest = self.rest_with(seq![]);
+        let ghost old_source = self.source@;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost hyp = self.hyp@ && self.finished;
+        let ghost done = run_inputs(opts, start_state(opts), self.inputs@);
+        proof { self.lemma_with_empty(); }
+        self.lines = UnitAccumulator::new();
+        self.source = source;
+        self.by_lines = true;
+        self.open = true;
+        self.finished = false;
+        let ghost inputs = self.inputs@.push(i);
+        let ghost seen = Seq::<u8>::empty();
+        let ghost at_start = true;
+        self.inputs = Ghost(inputs);
+        self.seen = Ghost(seen);
+        self.at_start = Ghost(at_start);
+        self.hyp = Ghost(hyp);
+        proof {
+            assert(self.inputs@.drop_last() =~= old(self).inputs@);
+            assert forall|e: Evaluator| old(self).r_run(e) implies #[trigger] self.r_run(e) by {
+                if hyp {
+                    assert(old(self).may_follow(seq![]));
+                    if old_rest.len() == 0 {
+                        lemma_run_units_empty(opts, cur, old_source, old_rest);
+                    } else {
+                        assert(old(self).summary.quit);
+                        assert(cur.quit);
+                        lemma_run_units_stop(opts, cur, old_source, old_rest);
+                    }
+                    assert(done == cur);
+                    assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                        run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                        let j = Input { name: self.source@, text: s };
+                        assert(seen + s =~= s);
+                        assert(self.inputs_with(s) == old(self).inputs@.push(j));
+                        lemma_run_inputs_push(opts, start_state(opts), old(self).inputs@, j);
+                        bc_spec::lexer_lemmas::lemma_split_units(s);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the unit `u` of the current input, which the specification takes as its next one.
+    fn run_taken_unit(&mut self, e: &mut Evaluator, u: (Vec<u8>, usize)) -> (r: UnitOutcome)
+        requires
+            old(e).inv(),
+            !old(self).summary.quit,
+        ensures
+            final(e).inv(),
+            *final(self) == (InputRun { summary: final(self).summary, finished: final(self).finished, cur: final(self).cur, ..*old(self) }),
+            final(self).finished == (r == UnitOutcome::Quit),
+            final(self).summary.quit == (r == UnitOutcome::Quit),
+            final(self).cur@ == (if old(self).cur@.quit { old(self).cur@ } else { spec_run_unit(old(self).opts@, old(self).cur@, old(self).source@, unit_of(u)) }),
+            old(self).r_cur(*old(e)) ==> final(self).r_cur(*final(e)),
+            forall|rest: Seq<Unit>| #[trigger] run_units(old(self).opts@, old(self).cur@, old(self).source@, seq![unit_of(u)] + rest)
+                == run_units(old(self).opts@, final(self).cur@, old(self).source@, rest),
+    {
+        let ghost e0 = *e;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost src = self.source@;
+        let ghost x = unit_of(u);
+        let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, x) };
+        let o = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, Ghost(opts), Ghost(cur), Ghost(x));
+        let _ = self.summary.record(o);
+        self.finished = matches!(o, UnitOutcome::Quit);
+        self.cur = Ghost(next);
+        proof {
+            assert forall|rest: Seq<Unit>| #[trigger] run_units(opts, cur, src, seq![x] + rest) == run_units(opts, next, src, rest) by {
+                if cur.quit {
+                    lemma_run_units_stop(opts, cur, src, seq![x] + rest);
+                    lemma_run_units_stop(opts, cur, src, rest);
+                } else {
+                    lemma_run_units_first(opts, cur, src, seq![x] + rest);
+                    assert((seq![x] + rest).drop_first() =~= rest);
+                    assert((seq![x] + rest)[0] == x);
+                }
+            }
+        }
+        o
+    }
+
+    /// `run_line`: gives the next line of the current line input, and runs the unit it completes,
+    /// if any. Does nothing unless the current input takes lines (`line_open`).
+    pub(crate) fn run_line_ref(&mut self, e: &mut Evaluator, line: &[u8]) -> (r: Option<UnitOutcome>)
+        requires
+            old(self).wf(),
+            old(e).inv(),
+        ensures
+            final(self).wf(),
+            final(e).inv(),
+            old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && (!old(self).line_open() || old(self).takes_line(line@))),
+            final(self).inputs_view() == (if old(self).line_open() {
+                old(self).inputs_view().drop_last().push(Input {
+                    name: old(self).inputs_view().last().name,
+                    text: old(self).inputs_view().last().text + line@,
+                })
+            } else {
+                old(self).inputs_view()
+            }),
+            !old(self).line_open() ==> r is None && final(self).summary_view() == old(self).summary_view(),
+            r is None ==> final(self).summary_view() == old(self).summary_view(),
+            final(self).line_open() == (old(self).line_open() && !final(self).summary_view().quit),
+            // The theorem goes on applying to the next line: after a line that ends with a
+            // newline, every line that is not too long can follow.
+            forall|n: int| old(self).counts_lines(n + 1) ==> #[trigger] final(self).counts_lines(n),
+            (old(self).takes_line(line@) && line@[line@.len() - 1] == 10u8 && old(self).counts_lines(1))
+                ==> forall|l: Seq<u8>| (final(self).line_open() && 0 < l.len() && final(self).pending_len() + l.len() < usize::MAX
+                    && forall|k: int| 0 <= k < l.len() - 1 ==> l[k] != 10u8) ==> #[trigger] final(self).takes_line(l),
+    {
+        if !self.by_lines || !self.open || self.summary.quit {
+            return None;
+        }
+        let ghost e0 = *e;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost src = self.source@;
+        let ghost a0 = self.lines;
+        let ghost s0 = *self;
+        let ghost good = self.takes_line(line@);
+        let ghost hyp = self.r_run(e0) && self.hyp@ && good;
+        let ghost seen2 = self.seen@ + line@;
+        let ghost at2 = line@.len() > 0 && line@[line@.len() - 1] == 10u8;
+        let ghost inputs2 = self.inputs@.drop_last().push(Input { name: src, text: seen2 });
+        let ghost hyp2 = self.hyp@ && good;
+        self.seen = Ghost(seen2);
+        self.at_start = Ghost(at2);
+        self.inputs = Ghost(inputs2);
+        self.hyp = Ghost(hyp2);
+        proof {
+            assert(self.inputs@.last() == Input { name: src, text: seen2 });
+        }
+        if line.len() >= usize::MAX - self.lines.buf.len() {
+            // Not reached: a line and the lines before it are never that long. The line is run on
+            // its own, where it is too long to be a unit, outside the theorem.
+            let ghost no = false;
+            self.hyp = Ghost(no);
+            let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, Ghost(opts), Ghost(cur), Ghost(arbitrary()));
+            let _ = self.summary.record(o);
+            self.finished = matches!(o, UnitOutcome::Quit);
+            return Some(o);
+        }
+        let r = self.lines.push_line_ref(line);
+        let ghost a1 = self.lines;
+        match r {
+            None => {
+                proof {
+                    if hyp {
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            assert(s0.may_follow(line@ + s));
+                            assert(seen2 + s =~= s0.seen@ + (line@ + s));
+                            assert(self.inputs@.drop_last() =~= s0.inputs@.drop_last());
+                            assert(self.inputs_with(s) == s0.inputs_with(line@ + s));
+                            lemma_line_step(a0, a1, line@, r, s);
+                        }
+                    }
+                }
+                None
+            },
+            Some(u) => {
+                proof { if hyp { assert(self.r_cur(e0)); } }
+                let o = self.run_taken_unit(e, u);
+                proof {
+                    if hyp {
+                        let next = self.cur@;
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            assert(s0.may_follow(line@ + s));
+                            assert(seen2 + s =~= s0.seen@ + (line@ + s));
+                            assert(self.inputs@.drop_last() =~= s0.inputs@.drop_last());
+                            assert(self.inputs_with(s) == s0.inputs_with(line@ + s));
+                            lemma_line_step(a0, a1, line@, r, s);
+                        }
+                    }
+                }
+                Some(o)
+            },
+        }
+    }
+
     /// `run_next_unit`: runs the next unit of the current input on `e`, or returns `None` once the
-    /// input has ended or `quit` was read.
+    /// input has ended or `quit` was read. For a line input, this is its end: it takes no more
+    /// lines, and the lines left over are run as its last unit.
     pub(crate) fn run_next_unit_ref(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
         requires
             old(self).wf(),
@@ -1442,24 +1780,137 @@ impl InputRun {
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
             final(self).hyp_view() == old(self).hyp_view(),
+            !final(self).line_open(),
             r is None ==> final(self).finished_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
     {
         if self.summary.quit {
+            let ghost s0 = *self;
+            proof { if s0.r_run(*e) && s0.hyp@ { s0.lemma_with_empty(); } }
             self.finished = true;
+            self.open = false;
+            proof {
+                if s0.r_run(*e) && s0.hyp@ {
+                    assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                        run_inputs(self.opts@, start_state(self.opts@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s)) by {
+                        assert(s =~= seq![]);
+                        assert(self.inputs_with(s) == s0.inputs_with(s));
+                        assert(self.rest_with(s) == s0.rest_with(s));
+                    }
+                }
+            }
             return None;
         }
+        if self.by_lines {
+            self.end_lines(e)
+        } else {
+            self.next_text_unit(e)
+        }
+    }
+
+    /// `run_next_unit` for a line input: its end.
+    fn end_lines(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
+        requires
+            !old(self).summary.quit,
+            old(self).by_lines,
+            old(self).wf(),
+            old(e).inv(),
+        ensures
+            final(self).wf(),
+            final(e).inv(),
+            old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
+            final(self).inputs_view() == old(self).inputs_view(),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == old(self).hyp_view(),
+            !final(self).line_open(),
+            r is None ==> final(self).finished_view(),
+            r is None ==> final(self).summary_view() == old(self).summary_view(),
+    {
         let ghost e0 = *e;
         let ghost opts = self.opts@;
         let ghost cur = self.cur@;
         let ghost src = self.source@;
-        let ghost rest0 = self.units.rest();
-        let ghost s0 = self.summary;
+        let ghost s0 = *self;
         let ghost hyp = self.r_run(e0) && self.hyp@;
+        proof { if hyp { self.lemma_with_empty(); } }
+        let ghost rest0 = self.rest_with(seq![]);
+        self.open = false;
+        let ghost b0 = self.lines.buf_view();
+        let ghost st0 = self.lines.start_view();
+        match self.lines.finish_ref() {
+            None => {
+                self.finished = true;
+                proof {
+                    if hyp {
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            assert(s =~= seq![]);
+                            assert(self.inputs_with(s) == s0.inputs_with(s));
+                        }
+                    }
+                }
+                None
+            },
+            Some(u) => {
+                proof {
+                    assert(rest0 == seq![unit_of(u)]);
+                }
+                let o = self.run_taken_unit(e, u);
+                proof {
+                    assert(self.rest_with(seq![]).len() == 0);
+                    if hyp {
+                        let next = self.cur@;
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            assert(s =~= seq![]);
+                            assert(self.inputs_with(s) == s0.inputs_with(s));
+                            assert(seq![unit_of(u)] + self.rest_with(s) =~= rest0);
+                        }
+                    }
+                }
+                Some(o)
+            },
+        }
+    }
+
+    /// `run_next_unit` for an input given as a whole text.
+    fn next_text_unit(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
+        requires
+            !old(self).summary.quit,
+            !old(self).by_lines,
+            old(self).wf(),
+            old(e).inv(),
+        ensures
+            final(self).wf(),
+            final(e).inv(),
+            old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
+            final(self).inputs_view() == old(self).inputs_view(),
+            final(self).opts_view() == old(self).opts_view(),
+            final(self).hyp_view() == old(self).hyp_view(),
+            !final(self).line_open(),
+            r is None ==> final(self).finished_view(),
+            r is None ==> final(self).summary_view() == old(self).summary_view(),
+    {
+        let ghost e0 = *e;
+        let ghost opts = self.opts@;
+        let ghost cur = self.cur@;
+        let ghost src = self.source@;
+        let ghost s0 = *self;
+        let ghost hyp = self.r_run(e0) && self.hyp@;
+        proof { if hyp { self.lemma_with_empty(); } }
+        let ghost rest0 = self.units.rest();
         let r = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, Ghost(opts), Ghost(cur));
         match r {
             None => {
                 self.finished = true;
+                proof {
+                    if hyp {
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            assert(s =~= seq![]);
+                        }
+                    }
+                }
                 None
             },
             Some(o) => {
@@ -1476,6 +1927,10 @@ impl InputRun {
                             lemma_run_units_first(opts, cur, src, rest0);
                             assert(r_step_pre(e0, self.policy, self.limit, opts, cur));
                         }
+                        assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
+                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            assert(s =~= seq![]);
+                        }
                     }
                 }
                 Some(o)
@@ -1483,9 +1938,9 @@ impl InputRun {
         }
     }
 
-    /// Counts a unit that the front end ran without `run_next_unit` (`bc_clone`'s interactive
-    /// loop, or a unit that ended in an internal error); the theorem then no longer applies.
-    /// After `quit` the current input has ended.
+    /// Counts a unit that the front end ran without `run_next_unit` or `run_line` (a unit that
+    /// ended in an internal error); the theorem then no longer applies. After `quit` the current
+    /// input has ended.
     pub fn record_unmodeled(&mut self, outcome: UnitOutcome)
         ensures
             old(self).wf() ==> final(self).wf(),
@@ -1494,23 +1949,6 @@ impl InputRun {
     {
         let _ = self.summary.record(outcome);
         if matches!(outcome, UnitOutcome::Quit) {
-            self.finished = true;
-        }
-        let ghost no = false;
-        self.hyp = Ghost(no);
-    }
-
-    /// Counts the summary of units that the front end ran without `run_next_unit` (`bc_clone`'s
-    /// interactive loop); the theorem then no longer applies. After `quit` the current input has
-    /// ended.
-    pub fn record_unmodeled_summary(&mut self, later: RunSummary)
-        ensures
-            old(self).wf() ==> final(self).wf(),
-            !final(self).hyp_view(),
-            final(self).inputs_view() == old(self).inputs_view(),
-    {
-        let _ = self.summary.absorb(later);
-        if later.quit {
             self.finished = true;
         }
         let ghost no = false;
@@ -1556,10 +1994,12 @@ impl InputRun {
             let opts = self.opts@;
             let cur = self.cur@;
             if self.wf() && self.r_run(*e) && self.hyp@ && self.finished {
-                if self.units.rest().len() == 0 {
-                    lemma_run_units_empty(opts, cur, self.source@, self.units.rest());
+                self.lemma_with_empty();
+                let rest = self.rest_with(seq![]);
+                if rest.len() == 0 {
+                    lemma_run_units_empty(opts, cur, self.source@, rest);
                 } else {
-                    lemma_run_units_stop(opts, cur, self.source@, self.units.rest());
+                    lemma_run_units_stop(opts, cur, self.source@, rest);
                 }
                 let g = run_inputs(opts, start_state(opts), self.inputs@);
                 assert(g == cur);
@@ -1676,54 +2116,6 @@ mod tests {
         };
         assert!(!full.record(UnitOutcome::Failed));
         assert_eq!(full.errors, usize::MAX);
-    }
-
-    #[test]
-    fn a_summary_absorbs_later_inputs() {
-        let mut s = RunSummary {
-            errors: 2,
-            quit: false,
-        };
-        assert!(!s.absorb(RunSummary {
-            errors: 3,
-            quit: false
-        }));
-        assert_eq!(
-            s,
-            RunSummary {
-                errors: 5,
-                quit: false
-            }
-        );
-        assert!(s.absorb(RunSummary {
-            errors: 0,
-            quit: true
-        }));
-        assert_eq!(
-            s,
-            RunSummary {
-                errors: 5,
-                quit: true
-            }
-        );
-        // A quit already recorded stays, and a later summary without one does not stop.
-        assert!(!s.absorb(RunSummary::default()));
-        assert!(s.quit);
-        // At most `usize::MAX`, also exactly at the boundary.
-        let mut near = RunSummary {
-            errors: usize::MAX - 1,
-            quit: false,
-        };
-        near.absorb(RunSummary {
-            errors: 1,
-            quit: false,
-        });
-        assert_eq!(near.errors, usize::MAX);
-        near.absorb(RunSummary {
-            errors: 2,
-            quit: false,
-        });
-        assert_eq!(near.errors, usize::MAX);
     }
 
     /// Texts whose units are split in every way the accumulator can: continuations (also after
@@ -1973,23 +2365,17 @@ mod tests {
                 quit: false
             }
         );
-        run.record_unmodeled_summary(RunSummary {
-            errors: 2,
-            quit: false,
-        });
+        run.record_unmodeled(UnitOutcome::Failed);
         assert_eq!(
             run.summary(),
             RunSummary {
-                errors: 3,
+                errors: 2,
                 quit: false
             }
         );
         run.start_input(b"1\n2\n".to_vec(), b"g".to_vec());
         assert_eq!(run.run_next_unit(&mut ev), Some(UnitOutcome::Completed));
-        run.record_unmodeled_summary(RunSummary {
-            errors: 0,
-            quit: true,
-        });
+        run.record_unmodeled(UnitOutcome::Quit);
         assert_eq!(run.run_next_unit(&mut ev), None);
         let mut run = InputRun::new(&ev);
         run.record_unmodeled(UnitOutcome::Quit);
@@ -2002,6 +2388,97 @@ mod tests {
         );
         run.start_input(b"1\n".to_vec(), b"h".to_vec());
         assert_eq!(run.run_next_unit(&mut ev), None);
+        assert_eq!(run.exit_status(&ev, false), 0);
+    }
+
+    /// Runs `inputs` through one `InputRun` (each as a whole text, or line by line), and returns
+    /// the outcomes, the output, the diagnostics, the summary and the exit status.
+    fn run_inputs_with(
+        inputs: &[&[u8]],
+        by_lines: bool,
+    ) -> (Vec<UnitOutcome>, String, String, RunSummary, i32) {
+        let out = Shared::default();
+        let err = Shared::default();
+        let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
+        ev.configure(DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH, ExtensionPolicy::Allow);
+        let mut run = InputRun::new(&ev);
+        let mut outcomes = Vec::new();
+        for &text in inputs {
+            if run.is_quit() {
+                break;
+            }
+            if by_lines {
+                run.start_line_input(STDIN_SOURCE.to_vec());
+                for line in text.split_inclusive(|&b| b == b'\n') {
+                    if let Some(outcome) = run.run_line(&mut ev, line) {
+                        outcomes.push(outcome);
+                    }
+                }
+            } else {
+                run.start_input(text.to_vec(), STDIN_SOURCE.to_vec());
+            }
+            while let Some(outcome) = run.run_next_unit(&mut ev) {
+                outcomes.push(outcome);
+            }
+            assert_eq!(run.run_next_unit(&mut ev), None);
+        }
+        let status = run.exit_status(&ev, false);
+        let out = out.0.borrow().clone();
+        let err = err.0.borrow().clone();
+        (outcomes, out, err, run.summary(), status)
+    }
+
+    #[test]
+    fn a_line_input_runs_as_its_text() {
+        // Given line by line, an input runs as the whole text does.
+        let cases: [&[&[u8]]; 9] = [
+            &[b"1 + 2\nif (1) {\n  3\n}\n"],
+            &[b"1/0\n@\nsqrt(-1)\n"],
+            &[b"x = 1 + \\\n2\nx\n/* a\ncomment */ 4\n\"a\nstring\"\n"],
+            &[b"5\n6"],
+            &[b"7\nquit\n8\n", b"9\n"],
+            &[b"1\n{ 2\n"],
+            &[b"a = 3\n", b"a\ndefine f(x) {\n return x * 2\n}\nf(a)\n"],
+            &[b""],
+            &[b"\xff\n\"\xc3\xa9\"\n"],
+        ];
+        for inputs in cases {
+            let whole = run_inputs_with(inputs, false);
+            let lines = run_inputs_with(inputs, true);
+            assert_eq!(whole, lines, "{inputs:?}");
+        }
+        let (_, out, err, summary, status) = run_inputs_with(&[b"7\nquit\n8\n", b"9\n"], true);
+        assert_eq!((out.as_str(), err.as_str()), ("7\n", ""));
+        assert_eq!(
+            summary,
+            RunSummary {
+                errors: 0,
+                quit: true
+            }
+        );
+        assert_eq!(status, 0);
+
+        // A line input takes lines only until its end, `quit`, or another input.
+        let out = Shared::default();
+        let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(Shared::default()));
+        let mut run = InputRun::new(&ev);
+        assert_eq!(run.run_line(&mut ev, b"1\n"), None);
+        run.start_input(b"2\n".to_vec(), b"f".to_vec());
+        assert_eq!(run.run_line(&mut ev, b"3\n"), None);
+        assert_eq!(run.run_next_unit(&mut ev), Some(UnitOutcome::Completed));
+        assert_eq!(run.run_next_unit(&mut ev), None);
+        run.start_line_input(STDIN_SOURCE.to_vec());
+        assert_eq!(run.run_line(&mut ev, b"{ 4\n"), None);
+        assert_eq!(run.run_line(&mut ev, b"}\n"), Some(UnitOutcome::Completed));
+        // A line without its newline, then more lines: not a line input's text, but no panic.
+        assert_eq!(run.run_line(&mut ev, b"5"), Some(UnitOutcome::Completed));
+        assert_eq!(
+            run.run_line(&mut ev, b"6\n7\n"),
+            Some(UnitOutcome::Completed)
+        );
+        assert_eq!(run.run_next_unit(&mut ev), None);
+        assert_eq!(run.run_line(&mut ev, b"8\n"), None);
+        assert_eq!(out.0.borrow().as_str(), "2\n4\n5\n6\n7\n");
         assert_eq!(run.exit_status(&ev, false), 0);
     }
 

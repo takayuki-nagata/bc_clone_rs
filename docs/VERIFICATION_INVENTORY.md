@@ -16,7 +16,7 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 312 | 80 | 55 | 0 | 29 | 0 | 0 | 388 | 17 | 0 |
+| `bc_core` | engine | 315 | 80 | 55 | 0 | 31 | 0 | 0 | 398 | 17 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 16 | 5 | 0 | 0 | 0 | 0 |
@@ -36,8 +36,10 @@ Every production function of the workspace and the examples belongs to one tier;
 | `driver::unverified::Evaluator::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::Evaluator::run_source` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::Evaluator::run_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `unit_beyond_the_limit_is_rejected_without_being_scanned` | boundary |
+| `driver::unverified::InputRun::run_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_line_input_runs_as_its_text` | boundary |
 | `driver::unverified::InputRun::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
 | `driver::unverified::InputRun::start_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
+| `driver::unverified::InputRun::start_line_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_line_input_runs_as_its_text` | boundary |
 | `driver::unverified::Session::eval_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
 | `driver::unverified::Session::run` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
 | `driver::unverified::SourceUnits::new` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
@@ -80,7 +82,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `main` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io, signal |
 | `panic_message` | `crates/bc_cli/src/main.rs` | Miri | `test_internal_panic_is_reported_and_counted` | dyn |
 | `run_app` | `crates/bc_cli/src/main.rs` | Miri | `test_run_app`, `test_option_syntax_follows_xbd_12_2`, `test_arguments_that_are_not_utf8` | string, io, fmt |
-| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_repl_errors`, `test_output_that_cannot_be_written_stops_after_its_unit` | io |
+| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_interactive_loop_continues_the_run`, `test_output_that_cannot_be_written_stops_after_its_unit`, `test_internal_panic_in_the_repl_skips_only_its_own_unit` | io |
 | `run_non_interactive_block` | `crates/bc_cli/src/main.rs` | Miri | `test_non_interactive_block_errors`, `test_internal_panic_skips_only_its_own_unit` | dyn, io |
 | `run_on_stdio` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io |
 | `run_unit_guarded` | `crates/bc_cli/src/main.rs` | Miri | `via run_non_interactive_block` | dyn, fmt |

@@ -5,8 +5,8 @@
 Without `-l`, the execution of every input unit after parsing is now proved with Verus to refine
 an executable formal specification of `bc`, and each `-l` function is proved to return the exact
 value truncated toward zero at `scale`. The lexer, the parser and the unit splitting are proved too.
-`bc_clone` runs files and piped input one proved step at a time, and without `-l` its exit status
-for them follows from proved steps, given an evaluator in the initial state; the loops of the
+`bc_clone` runs files, piped input and interactive input one proved step at a time, and without
+`-l` its exit status follows from proved steps, given an evaluator in the initial state; the loops of the
 front ends themselves are not proved. AGENTS.md lists what the proofs assume.
 
 ### Changed
@@ -82,6 +82,13 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- `bc_clone`'s interactive standard input runs through `InputRun` as well, as an input given
+  line by line (`start_line_input`, then `run_line` for each line read, and `run_next_unit` at
+  its end). The theorem of `InputRun` now covers a run whose standard input is a terminal: its
+  text is the lines read, one after another (a line that is empty, has a newline before its
+  end, or follows one without a final newline, or a saturated line count, would end the theorem;
+  each line that `read_until` returns keeps it for the next one). The loop that reads the lines is not proved.
+  Behavior is unchanged.
 - The C API's and Wasm's sessions and one-shot evaluations run through the new
   `bc_core::Session`, which owns the evaluator and is verified: without `-l`, if the evaluator
   began in the initial state, each input moves it as the specification's `run_units` does on
@@ -96,8 +103,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   inputs (unless that leaves its model or a write to standard output failed), if the evaluator
   began in the initial state and nothing else touched it (the new verified `Evaluator::configure` keeps it for
   `bc_clone`'s settings). `bc_clone`'s own loops now only read the files and call these steps
-  under `catch_unwind`; the interactive loop is still unproved, and a run whose standard input is a
-  terminal is outside the theorem. This replaces the composition
+  under `catch_unwind`. This replaces the composition
   lemma `lemma_outcome`, which no front end used, and `run_non_interactive_block` takes the
   `InputRun` instead of returning a `RunSummary`.
 - The decisions left in the front ends are verified kernels, proved by Verus and checked by
@@ -326,14 +332,13 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   (`scripts/check_version_line.sh`).
 
 ### API changes (`bc_core`)
-- New `InputRun` (`new`, `start_input`, `run_next_unit`, `record_unmodeled`,
-  `record_unmodeled_summary`, `is_quit`, `summary`, `exit_status`) runs a front end's inputs in
-  order, and `Evaluator::configure` sets the nesting limits, the extension policy and the initial
+- New `InputRun` (`new`, `start_input`, `start_line_input`, `run_line`, `run_next_unit`,
+  `record_unmodeled`, `is_quit`, `summary`, `exit_status`) runs a front end's inputs in order,
+  each given as a whole text or line by line, and `Evaluator::configure` sets the nesting limits, the extension policy and the initial
   `scale` as `bc_clone` does.
 - The name of an input (`source` of `Evaluator::run_unit`, `run_source` and `run_next_unit`,
   and `STDIN_SOURCE`) is bytes (`&[u8]`), as the input is, so that a file name need not be
-  UTF-8. `ErrWriter::write_raw` writes bytes to the diagnostic stream, and
-  `RunSummary::absorb` adds the summary of a later input. The new kernels
+  UTF-8. `ErrWriter::write_raw` writes bytes to the diagnostic stream. The new kernels
   `verified_cli_option_letter_len` and `verified_cli_exit_status` are public.
 - `BinOp::from_symbol` and `AssignOp::from_symbol` are removed, and `RelOp::from_symbol` exists only
   in tests: the parser reads the operator from the token's bytes.

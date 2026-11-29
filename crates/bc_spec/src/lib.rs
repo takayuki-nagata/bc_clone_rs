@@ -41,8 +41,9 @@
 //! Functions that are compiled with `exec_spec_unverified!` because their equivalence proof
 //! does not go through are listed here: (none yet).
 //!
-//! **Not modeled** (the oracle exits with `NOT_MODELED`): `-l`, the interactive REPL and SIGINT,
-//! unreadable files, memory exhaustion. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
+//! **Not modeled** (the oracle exits with `NOT_MODELED`): `-l`, SIGINT,
+//! unreadable files, memory exhaustion. Standard input is one text, also when `bc_clone` reads
+//! it interactively line by line (`InputRun::run_line`); the oracle prints its output at the end. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
 //! the release build of `bc_clone`) and `BC_SPEC_MAX_EVAL_DEPTH` sets `max_eval_depth` (default
 //! 2000000, as `bc_clone`).
 

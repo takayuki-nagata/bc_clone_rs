@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Top level of the specification: options, inputs, units and the observable outcome
-//! (`bc_cli::run_app` with `run_non_interactive_block`, `InputRun` and `Evaluator::run_next_unit`,
-//! and `Evaluator::run_unit`).
+//! (`bc_cli::run_app` with `run_non_interactive_block`, `run_interactive_loop`, `InputRun` and
+//! `Evaluator::run_next_unit`, and `Evaluator::run_unit`). An interactive standard input is the
+//! text of the lines read (`InputRun::run_line`); the oracle reads standard input as one text.
 
 use crate::eval::*;
 use crate::lexer::*;
