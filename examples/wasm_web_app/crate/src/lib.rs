@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use bc_core::verified_kernels::verified_extension_policy;
-use bc_core::{BcWriter, Evaluator, STDIN_SOURCE};
+use bc_core::{BcWriter, Evaluator, Session};
 use core::cell::RefCell;
 use core::fmt::Write;
 use wasm_bindgen::prelude::*;
@@ -42,20 +42,14 @@ impl BcWriter for SharedBuffer {
 const WASM_MAX_DEPTH: usize = 1000;
 
 // coverage: miri(via eval_bc, via BcSession::new); why: dyn
-fn new_evaluator(math_enabled: bool, out_buf: &SharedBuffer, err_buf: &SharedBuffer) -> Evaluator {
-    let mut ev = Evaluator::new(
+fn new_session(math_enabled: bool, out_buf: &SharedBuffer, err_buf: &SharedBuffer) -> Session {
+    let mut session = Session::new(Evaluator::new(
         math_enabled,
         Box::new(out_buf.clone()),
         Box::new(err_buf.clone()),
-    );
-    ev.max_depth = WASM_MAX_DEPTH;
-    ev.max_eval_depth = WASM_MAX_DEPTH;
-    ev
-}
-
-// coverage: miri(via eval_bc, via BcSession::eval); why: dyn
-fn eval_into_wasm(code: &str, ev: &mut Evaluator) {
-    ev.run_source(code.as_bytes(), STDIN_SOURCE);
+    ));
+    session.set_limits(WASM_MAX_DEPTH, WASM_MAX_DEPTH);
+    session
 }
 
 /// One-shot evaluation function for simple calculations.
@@ -65,10 +59,9 @@ pub fn eval_bc(code: &str, math_enabled: bool, default_scale: u32) -> String {
     let out_buf = SharedBuffer::default();
     let err_buf = SharedBuffer::default();
 
-    let mut ev = new_evaluator(math_enabled, &out_buf, &err_buf);
-    ev.set_scale(default_scale as usize);
-
-    eval_into_wasm(code, &mut ev);
+    let mut session = new_session(math_enabled, &out_buf, &err_buf);
+    session.set_scale(default_scale as usize);
+    session.run(code.as_bytes());
 
     let err = err_buf.0.borrow().clone();
     if !err.is_empty() {
@@ -88,7 +81,7 @@ pub fn version() -> String {
 /// Persistent Evaluator session holding state across interactive commands.
 #[wasm_bindgen]
 pub struct BcSession {
-    evaluator: Evaluator,
+    session: Session,
     out_buf: SharedBuffer,
     err_buf: SharedBuffer,
 }
@@ -101,10 +94,10 @@ impl BcSession {
         let out_buf = SharedBuffer::default();
         let err_buf = SharedBuffer::default();
 
-        let evaluator = new_evaluator(math_enabled, &out_buf, &err_buf);
+        let session = new_session(math_enabled, &out_buf, &err_buf);
 
         BcSession {
-            evaluator,
+            session,
             out_buf,
             err_buf,
         }
@@ -117,13 +110,7 @@ impl BcSession {
         self.out_buf.0.borrow_mut().clear();
         self.err_buf.0.borrow_mut().clear();
 
-        let mut code_with_nl = String::from(code);
-        if !code_with_nl.ends_with('\n') {
-            code_with_nl.push('\n');
-        }
-
-        eval_into_wasm(&code_with_nl, &mut self.evaluator);
-        self.evaluator.clear_quit();
+        self.session.eval_line(code.as_bytes());
 
         let err = self.err_buf.0.borrow().clone();
         if !err.is_empty() {
@@ -139,21 +126,20 @@ impl BcSession {
         self.out_buf.0.borrow_mut().clear();
         self.err_buf.0.borrow_mut().clear();
 
-        self.evaluator = new_evaluator(math_enabled, &self.out_buf, &self.err_buf);
+        self.session = new_session(math_enabled, &self.out_buf, &self.err_buf);
     }
 
     /// Sets the nesting limit, to measure the stack use of other limits.
     // coverage: miri(test_set_max_depth_moves_the_nesting_limit); why: bindgen
     #[cfg(feature = "stack-probe")]
     pub fn set_max_depth(&mut self, max_depth: usize) {
-        self.evaluator.max_depth = max_depth;
-        self.evaluator.max_eval_depth = max_depth;
+        self.session.set_limits(max_depth, max_depth);
     }
 
     /// Sets the default scale precision.
     // coverage: miri(test_bc_session_lifecycle_and_error_recovery); why: bindgen
     pub fn set_scale(&mut self, scale: u32) {
-        self.evaluator.set_scale(scale as usize);
+        self.session.set_scale(scale as usize);
     }
 
     /// Sets how non-POSIX syntax is treated: 0 accepts it (default), 1 warns like `bc -w`,
@@ -161,14 +147,14 @@ impl BcSession {
     // coverage: miri(test_bc_session_extension_policy_and_scale_clamp); why: bindgen
     pub fn set_extension_policy(&mut self, policy: u8) {
         if let Some(policy) = verified_extension_policy(u32::from(policy)) {
-            self.evaluator.extension_policy = policy;
+            self.session.set_extension_policy(policy);
         }
     }
 
     /// Gets the current scale precision.
     // coverage: miri(test_bc_session_lifecycle_and_error_recovery); why: bindgen
     pub fn get_scale(&self) -> u32 {
-        self.evaluator.scale() as u32
+        self.session.scale() as u32
     }
 }
 
@@ -199,7 +185,7 @@ mod tests {
         let mut sess = BcSession::new(false);
         assert_eq!(sess.eval(&deep(20)), "1\n");
         sess.set_max_depth(10);
-        assert_eq!(sess.evaluator.max_eval_depth, 10);
+        assert_eq!(sess.session.limits(), (10, 10));
         assert!(sess.eval(&deep(20)).contains("nesting too deep"));
         sess.set_max_depth(30);
         assert_eq!(sess.eval(&deep(20)), "1\n");
@@ -270,11 +256,10 @@ mod tests {
     #[test]
     fn test_every_evaluator_has_the_wasm_nesting_limit() {
         let mut sess = BcSession::new(false);
-        assert_eq!(sess.evaluator.max_depth, WASM_MAX_DEPTH);
-        sess.evaluator.max_depth = 1;
-        sess.evaluator.max_eval_depth = 1;
+        assert_eq!(sess.session.limits(), (WASM_MAX_DEPTH, WASM_MAX_DEPTH));
+        sess.session.set_limits(1, 1);
         sess.reset(false);
-        assert_eq!(sess.evaluator.max_depth, WASM_MAX_DEPTH);
+        assert_eq!(sess.session.limits(), (WASM_MAX_DEPTH, WASM_MAX_DEPTH));
     }
 
     #[test]

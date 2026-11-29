@@ -17,7 +17,7 @@ use alloc::ffi::CString;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use bc_core::verified_kernels::{verified_c_ffi_check_buf_capacity, verified_extension_policy};
-use bc_core::{BcWriter, Evaluator, STDIN_SOURCE};
+use bc_core::{BcWriter, Evaluator, RunSummary, Session};
 use core::cell::RefCell;
 use core::ffi::{CStr, c_char, c_void};
 use core::fmt::Write;
@@ -178,12 +178,11 @@ unsafe fn write_c_string(bytes: &[u8], out_buf: *mut c_char, buf_size: usize) ->
     }
 }
 
-/// Evaluates the bytes `code` against `ev` without panicking. Errors are reported to `ev`'s stderr
-/// writer and evaluation continues with the next input unit (`docs/COMPATIBILITY.md` §3.1).
-/// Returns `BcStatus::ErrExecution` if any unit failed.
-// coverage: miri(via bc_eval); why: boundary, ffi
-fn eval_into_evaluator(code: &[u8], ev: &mut Evaluator) -> BcStatus {
-    let summary = ev.run_source(code, STDIN_SOURCE);
+/// The status of an input that `Session` ran: errors were reported to the session's stderr
+/// writer and evaluation continued with the next input unit (`docs/COMPATIBILITY.md` §3.1).
+/// `BcStatus::ErrExecution` if any unit failed.
+// coverage: miri(via bc_eval); why: ffi
+fn status_of(summary: RunSummary) -> BcStatus {
     if summary.errors > 0 {
         BcStatus::ErrExecution
     } else {
@@ -229,14 +228,14 @@ pub unsafe extern "C" fn bc_eval(
     let out_shared = SharedBuffer::default();
     let err_shared = SharedBuffer::default();
 
-    let mut ev = Evaluator::new(
+    let mut session = Session::new(Evaluator::new(
         math_enabled,
         Box::new(out_shared.clone()),
         Box::new(err_shared.clone()),
-    );
-    ev.set_scale(default_scale as usize);
+    ));
+    session.set_scale(default_scale as usize);
 
-    let status = eval_into_evaluator(code_bytes, &mut ev);
+    let status = status_of(session.run(code_bytes));
     if status != BcStatus::Ok {
         let err_bytes = err_shared.0.borrow();
         // A diagnostic that does not fit is dropped; the buffer then holds an empty string.
@@ -284,15 +283,15 @@ pub unsafe extern "C" fn bc_eval_callback(
         user_data,
     });
 
-    let mut evaluator = Evaluator::new(math_enabled, cb_writer_out, cb_writer_err);
-    evaluator.set_scale(default_scale as usize);
+    let mut session = Session::new(Evaluator::new(math_enabled, cb_writer_out, cb_writer_err));
+    session.set_scale(default_scale as usize);
 
-    eval_into_evaluator(code_bytes, &mut evaluator)
+    status_of(session.run(code_bytes))
 }
 
 /// Opaque session struct for stateful bc evaluation.
 pub struct BcSession {
-    evaluator: Evaluator,
+    session: Session,
     out_shared: SharedBuffer,
     err_shared: SharedBuffer,
 }
@@ -309,14 +308,14 @@ pub unsafe extern "C" fn bc_session_create(math_enabled: bool) -> *mut BcSession
     let out_shared = SharedBuffer::default();
     let err_shared = SharedBuffer::default();
 
-    let evaluator = Evaluator::new(
+    let session = Session::new(Evaluator::new(
         math_enabled,
         Box::new(out_shared.clone()),
         Box::new(err_shared.clone()),
-    );
+    ));
 
     let session = Box::new(BcSession {
-        evaluator,
+        session,
         out_shared,
         err_shared,
     });
@@ -356,12 +355,7 @@ pub unsafe extern "C" fn bc_session_eval(
     sess.out_shared.0.borrow_mut().clear();
     sess.err_shared.0.borrow_mut().clear();
 
-    let mut code_with_nl = code_bytes.to_vec();
-    if !code_with_nl.ends_with(b"\n") {
-        code_with_nl.push(b'\n');
-    }
-
-    let status = eval_into_evaluator(&code_with_nl, &mut sess.evaluator);
+    let status = status_of(sess.session.eval_line(code_bytes));
     if status != BcStatus::Ok {
         let err_bytes = sess.err_shared.0.borrow();
         // A diagnostic that does not fit is dropped; the buffer then holds an empty string.
@@ -405,12 +399,7 @@ pub unsafe extern "C" fn bc_session_eval_callback(
     sess.out_shared.0.borrow_mut().clear();
     sess.err_shared.0.borrow_mut().clear();
 
-    let mut code_with_nl = code_bytes.to_vec();
-    if !code_with_nl.ends_with(b"\n") {
-        code_with_nl.push(b'\n');
-    }
-
-    let status = eval_into_evaluator(&code_with_nl, &mut sess.evaluator);
+    let status = status_of(sess.session.eval_line(code_bytes));
 
     if let (Some(callback), Ok(c_str)) =
         (stdout_cb, CString::new(sess.out_shared.0.borrow().clone()))
@@ -446,15 +435,13 @@ pub unsafe extern "C" fn bc_session_reset(session: *mut BcSession, math_enabled:
     sess.out_shared.0.borrow_mut().clear();
     sess.err_shared.0.borrow_mut().clear();
     // The nesting limit describes the caller's stack, not language state: keep it.
-    let max_depth = sess.evaluator.max_depth;
-    let max_eval_depth = sess.evaluator.max_eval_depth;
-    sess.evaluator = Evaluator::new(
+    let (max_depth, max_eval_depth) = sess.session.limits();
+    sess.session = Session::new(Evaluator::new(
         math_enabled,
         Box::new(sess.out_shared.clone()),
         Box::new(sess.err_shared.clone()),
-    );
-    sess.evaluator.max_depth = max_depth;
-    sess.evaluator.max_eval_depth = max_eval_depth;
+    ));
+    sess.session.set_limits(max_depth, max_eval_depth);
 }
 
 /// Sets both of a session's nesting limits (`docs/COMPATIBILITY.md` §2): how deeply the syntax
@@ -479,8 +466,7 @@ pub unsafe extern "C" fn bc_session_set_max_depth(
         return BcStatus::ErrExecution;
     }
     let sess = unsafe { &mut *session };
-    sess.evaluator.max_depth = max_depth;
-    sess.evaluator.max_eval_depth = max_depth;
+    sess.session.set_limits(max_depth, max_depth);
     BcStatus::Ok
 }
 
@@ -503,7 +489,9 @@ pub unsafe extern "C" fn bc_session_set_max_eval_depth(
     if max_eval_depth == 0 {
         return BcStatus::ErrExecution;
     }
-    unsafe { &mut *session }.evaluator.max_eval_depth = max_eval_depth;
+    let sess = unsafe { &mut *session };
+    let (max_depth, _) = sess.session.limits();
+    sess.session.set_limits(max_depth, max_eval_depth);
     BcStatus::Ok
 }
 
@@ -525,7 +513,9 @@ pub unsafe extern "C" fn bc_session_set_extension_policy(
     let Some(policy) = verified_extension_policy(policy) else {
         return BcStatus::ErrExecution;
     };
-    unsafe { &mut *session }.evaluator.extension_policy = policy;
+    unsafe { &mut *session }
+        .session
+        .set_extension_policy(policy);
     BcStatus::Ok
 }
 

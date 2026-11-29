@@ -24,6 +24,7 @@ use crate::verified_kernels::{
 };
 use trusted::{append_bytes, subslice};
 
+mod session;
 mod trusted;
 mod unverified;
 use alloc::rc::Rc;
@@ -44,6 +45,7 @@ use bc_spec::top::{
     Input, Options, RunState, at_line, ext_diags, initial, run, run_inputs, run_parse_result,
     run_parsed_unit, run_unit as spec_run_unit, run_units, unit_too_long_msg,
 };
+pub use session::Session;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin::Ghost;
 #[cfg(not(verus_keep_ghost))]
@@ -1099,13 +1101,26 @@ impl Evaluator {
             final(self).inv(),
             r_source(r, *old(self), *final(self), opts, rs, source@, text@),
     {
-        let ghost src = source@;
-        let ghost goal = run_units(opts, rs, src, split_units(text@));
-        let ghost hyp = r_source_pre(*self, opts, rs);
-        let mut units = UnitCursor::new();
-        proof { units.lemma_fresh(text@); }
         let policy = self.extension_policy;
         let limit = self.max_depth;
+        self.run_text_ref(text, source, policy, limit, Ghost(opts), Ghost(rs))
+    }
+
+    /// The units of `text` run one after another with the extension policy `policy` and the
+    /// nesting limit `limit`, until the end of the text or `quit`.
+    pub(crate) fn run_text_ref(&mut self, text: &[u8], source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
+        requires
+            old(self).inv(),
+            text@.len() < usize::MAX - 2,
+        ensures
+            final(self).inv(),
+            r_text(r, *old(self), *final(self), policy, limit, opts, rs, source@, text@),
+    {
+        let ghost src = source@;
+        let ghost goal = run_units(opts, rs, src, split_units(text@));
+        let ghost hyp = r_text_pre(*self, policy, limit, opts, rs);
+        let mut units = UnitCursor::new();
+        proof { units.lemma_fresh(text@); }
         let mut summary = RunSummary { errors: 0, quit: false };
         let ghost mut cur = rs;
         let mut done = false;
@@ -1114,10 +1129,9 @@ impl Evaluator {
                 self.inv(),
                 units.inv(text@),
                 !summary.quit,
-                hyp == r_source_pre(*old(self), opts, rs),
+                hyp == r_text_pre(*old(self), policy, limit, opts, rs),
                 goal == run_units(opts, rs, src, split_units(text@)),
                 src == source@,
-                hyp ==> r_settings(policy, limit, opts) && limit < usize::MAX - 2,
                 done ==> units.rest(text@).len() == 0,
                 (hyp && !goal.not_modeled) ==> r_top(*self, cur.st) && !cur.quit && !cur.not_modeled
                     && run_units(opts, cur, src, units.rest(text@)) == goal
@@ -1175,6 +1189,24 @@ pub(crate) open spec fn r_source_pre(e: Evaluator, opts: Options, rs: RunState) 
     &&& e.max_depth < usize::MAX - 2
     &&& !rs.quit
     &&& !rs.not_modeled
+}
+
+/// What the theorem of `run_text_ref` assumes of the state before a unit.
+pub(crate) open spec fn r_text_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState) -> bool {
+    &&& r_step_pre(e, policy, limit, opts, rs)
+    &&& !rs.quit
+    &&& !rs.not_modeled
+}
+
+/// The theorem of `run_text_ref`: unless the specification leaves its model, the state and the
+/// error status are those of `run_units` on the units of the text.
+pub(crate) open spec fn r_text(r: RunSummary, e0: Evaluator, e: Evaluator, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState, src: Seq<u8>, text: Seq<u8>) -> bool {
+    let goal = run_units(opts, rs, src, split_units(text));
+    (r_text_pre(e0, policy, limit, opts, rs) && !goal.not_modeled) ==> {
+        &&& r_top(e, goal.st)
+        &&& goal.quit == r.quit
+        &&& (goal.errors > 0) == (rs.errors > 0 || r.errors > 0)
+    }
 }
 
 /// The theorem of `run_source_ref`: unless the specification leaves its model, the state and the
@@ -1765,6 +1797,117 @@ mod tests {
         for &text in SPLIT_CASES {
             assert_eq!(run_bytes(true, text), run_bytes(false, text), "{:?}", text);
         }
+    }
+
+    #[test]
+    fn a_session_runs_input_after_input() {
+        let out = Shared::default();
+        let err = Shared::default();
+        let ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
+        let mut session = Session::new(ev);
+        assert_eq!(session.limits(), (DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH));
+        let take = || (out.0.take(), err.0.take());
+
+        // The state carries over, `quit` ends only its input, and every input is standard input
+        // from line 1, with a newline added to a line.
+        assert_eq!(
+            session.eval_line(b"x = 5"),
+            RunSummary {
+                errors: 0,
+                quit: false
+            }
+        );
+        assert_eq!(
+            session.eval_line(b"x; quit; 7\n"),
+            RunSummary {
+                errors: 0,
+                quit: true
+            }
+        );
+        assert_eq!(
+            session.eval_line(b"x + 1\n1/0"),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        // `quit` is read while parsing, so nothing of its line runs.
+        assert_eq!(
+            take(),
+            (
+                "6\n".into(),
+                "Runtime error (func=(main)): Divide by zero\n".into()
+            )
+        );
+        assert_eq!(
+            session.eval_line(b"1 + * 2"),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        assert_eq!(take().1, "(standard_in) 1: syntax error\n");
+        // `run` adds no newline: the last unit is the end of the text.
+        assert_eq!(
+            session.run(b"x"),
+            RunSummary {
+                errors: 0,
+                quit: false
+            }
+        );
+        assert_eq!(
+            session.run(b""),
+            RunSummary {
+                errors: 0,
+                quit: false
+            }
+        );
+        assert_eq!(take().0, "5\n");
+
+        // The setters take effect from the next input on.
+        session.set_scale(3);
+        assert_eq!(session.scale(), 3);
+        session.eval_line(b"1/3");
+        assert_eq!(take().0, ".333\n");
+        session.set_scale(usize::MAX);
+        assert_eq!(session.scale(), crate::verified_kernels::BC_SCALE_MAX);
+        session.set_scale(0);
+        session.set_extension_policy(ExtensionPolicy::Reject);
+        assert_eq!(
+            session.eval_line(b"ab = 1"),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        assert!(take().1.contains("Error: "));
+        session.set_extension_policy(ExtensionPolicy::Allow);
+        assert_eq!(
+            session.eval_line(b"ab = 1; ab"),
+            RunSummary {
+                errors: 0,
+                quit: false
+            }
+        );
+        assert_eq!(take().0, "1\n");
+        session.set_limits(2, 3);
+        assert_eq!(session.limits(), (2, 3));
+        assert_eq!(
+            session.eval_line(b"((((1))))"),
+            RunSummary {
+                errors: 1,
+                quit: false
+            }
+        );
+        assert_eq!(take().1, "(standard_in) 1: nesting too deep\n");
+        assert_eq!(
+            session
+                .eval_line(b"define f(n) { return f(n) }; f(1)")
+                .errors,
+            1
+        );
+        assert!(take().1.contains("nesting too deep"));
+        assert_eq!(STDIN_SOURCE, b"(standard_in)");
     }
 
     #[test]

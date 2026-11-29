@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use super::{InputRun, RunSummary, SourceUnits, UnitAccumulator, UnitOutcome};
+use super::{InputRun, RunSummary, Session, SourceUnits, UnitAccumulator, UnitOutcome};
 use crate::eval::Evaluator;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin::Ghost;
@@ -76,6 +76,24 @@ impl InputRun {
     // coverage: miri(input_run_runs_the_inputs_in_order); why: boundary
     pub fn run_next_unit(&mut self, evaluator: &mut Evaluator) -> Option<UnitOutcome> {
         self.run_next_unit_ref(evaluator)
+    }
+}
+
+impl Session {
+    /// Runs `text` as standard input until its end or `quit`, which ends only this input. `text`
+    /// is bytes and need not be UTF-8.
+    #[verifier::external_body]
+    // coverage: miri(a_session_runs_input_after_input); why: boundary
+    pub fn run(&mut self, text: &[u8]) -> RunSummary {
+        self.run_ref(text)
+    }
+
+    /// Runs `code` as [`Session::run`] does, with a newline added unless it ends in one (an
+    /// interactive line).
+    #[verifier::external_body]
+    // coverage: miri(a_session_runs_input_after_input); why: boundary
+    pub fn eval_line(&mut self, code: &[u8]) -> RunSummary {
+        self.eval_line_ref(code)
     }
 }
 

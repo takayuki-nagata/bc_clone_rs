@@ -676,6 +676,16 @@ pub(crate) proof fn lemma_inv_frame(e1: Evaluator, e2: Evaluator)
 {
 }
 
+/// The invariant holds for any `scale` register up to `BC_SCALE_MAX`.
+pub(crate) proof fn lemma_inv_scale(e: Evaluator, scale: usize)
+    requires
+        e.inv(),
+        scale <= BC_SCALE_MAX,
+    ensures
+        (Evaluator { scale: scale, ..e }).inv(),
+{
+}
+
 /// Changing only the depth keeps the state related, at the new depth.
 pub(crate) proof fn lemma_r_state_depth(e1: Evaluator, e2: Evaluator, st: EState)
     requires

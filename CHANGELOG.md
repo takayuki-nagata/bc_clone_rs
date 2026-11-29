@@ -82,6 +82,13 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- The C API's and Wasm's sessions and one-shot evaluations run through the new
+  `bc_core::Session`, which owns the evaluator and is verified: without `-l`, if the evaluator
+  began in the initial state, each input moves it as the specification's `run_units` does on
+  that input (output, diagnostics, failures and `quit`, which ends only that input), and setting
+  the scale, the extension policy or the nesting limits between inputs changes only what it
+  sets. Behavior is unchanged; Wasm's `BcSession::eval` no longer calls `clear_quit`, which had
+  no effect (`quit` does not set the evaluator's quit request).
 - `bc_clone` runs its inputs through the new `bc_core::InputRun`, which is verified: it starts
   each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
   gives the exit status. Its theorem states that, without `-l`, once the last input has ended,

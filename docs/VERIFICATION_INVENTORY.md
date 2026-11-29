@@ -16,14 +16,14 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 302 | 80 | 55 | 0 | 27 | 0 | 0 | 375 | 17 | 0 |
+| `bc_core` | engine | 312 | 80 | 55 | 0 | 29 | 0 | 0 | 388 | 17 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 16 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 7 | 5 | 0 | 0 | 0 | 0 |
-| `bc_wasm` | product | 0 | 0 | 0 | 0 | 13 | 0 | 0 | 0 | 0 | 0 |
+| `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
 | `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 253 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
@@ -38,6 +38,8 @@ Every production function of the workspace and the examples belongs to one tier;
 | `driver::unverified::Evaluator::run_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `unit_beyond_the_limit_is_rejected_without_being_scanned` | boundary |
 | `driver::unverified::InputRun::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
 | `driver::unverified::InputRun::start_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
+| `driver::unverified::Session::eval_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
+| `driver::unverified::Session::run` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
 | `driver::unverified::SourceUnits::new` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
 | `driver::unverified::UnitAccumulator::fmt` | `crates/bc_core/src/driver/unverified.rs` | Miri | `accumulator_debug_shows_its_lines` | fmt |
 | `driver::unverified::UnitAccumulator::push_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `accumulator_groups_continuations_and_blocks` | boundary |
@@ -108,10 +110,10 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_session_set_max_depth` | `crates/bc_c_api/src/lib.rs` | Miri | `test_bc_session_max_depth` | ffi |
 | `bc_session_set_max_eval_depth` | `crates/bc_c_api/src/lib.rs` | Miri | `test_bc_session_max_depth` | ffi |
 | `bc_version` | `crates/bc_c_api/src/lib.rs` | Miri | `test_bc_version_is_the_version_line` | ffi |
-| `eval_into_evaluator` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | boundary, ffi |
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | hw |
 | `panic` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
+| `status_of` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | ffi |
 | `write_c_string` | `crates/bc_c_api/src/lib.rs` | Kani | `proof_write_c_string` | ffi |
 
 ### `bc_zephyr`
@@ -229,8 +231,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `SharedBuffer::flush` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `test_shared_buffer_collects_the_output` | trait |
 | `SharedBuffer::write_str` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `test_shared_buffer_collects_the_output` | trait |
 | `eval_bc` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `test_eval_bc_basic_and_mathlib`, `test_eval_bc_error_recovery` | bindgen |
-| `eval_into_wasm` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `via eval_bc`, `via BcSession::eval` | dyn |
-| `new_evaluator` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `via eval_bc`, `via BcSession::new` | dyn |
+| `new_session` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `via eval_bc`, `via BcSession::new` | dyn |
 | `version` | `examples/wasm_web_app/crate/src/lib.rs` | Miri | `test_version_is_the_version_line` | bindgen |
 
 ## Assumptions
