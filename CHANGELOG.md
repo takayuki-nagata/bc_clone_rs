@@ -82,6 +82,17 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- The serial REPLs of Zephyr and the M5Stamp C3 share the new `bc_core::SerialRepl`, which owns
+  the evaluator and is verified against a new part of the specification, `bc_spec::serial`, a
+  function of the bytes typed (editing, Ctrl-C, prompts, `quit`; `docs/COMPATIBILITY.md` §3.1).
+  For any evaluator, and with the front end calling `SerialRepl::run` after each completed
+  line, what each byte echoes, the line being typed, the units a line completes (their text
+  and first line, kept for `run`) and the end of the REPL are proved to be the
+  specification's; a line's echo is written before its unit runs. With an evaluator in
+  the initial state, so is the evaluation, but both REPLs load the math library, which the
+  refinement theorem does not cover yet. The two copies of the editing loop in the front ends
+  are gone; they now only read the console and write what `SerialRepl` returns. Behavior is
+  unchanged.
 - `bc_clone`'s interactive standard input runs through `InputRun` as well, as an input given
   line by line (`start_line_input`, then `run_line` for each line read, and `run_next_unit` at
   its end). The theorem of `InputRun` now covers a run whose standard input is a terminal: its

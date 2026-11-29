@@ -16,15 +16,15 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 315 | 80 | 55 | 0 | 31 | 0 | 0 | 398 | 17 | 0 |
+| `bc_core` | engine | 320 | 80 | 55 | 0 | 33 | 0 | 0 | 414 | 17 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
-| `bc_zephyr` | product | 0 | 0 | 0 | 0 | 16 | 5 | 0 | 0 | 0 | 0 |
+| `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
-| `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 7 | 5 | 0 | 0 | 0 | 0 |
+| `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 8 | 5 | 0 | 0 | 0 | 0 |
 | `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 253 | 0 | 0 |
+| `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 270 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
 ## Functions outside Verus
@@ -40,6 +40,8 @@ Every production function of the workspace and the examples belongs to one tier;
 | `driver::unverified::InputRun::run_next_unit` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
 | `driver::unverified::InputRun::start_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `input_run_runs_the_inputs_in_order` | boundary |
 | `driver::unverified::InputRun::start_line_input` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_line_input_runs_as_its_text` | boundary |
+| `driver::unverified::SerialRepl::feed` | `crates/bc_core/src/driver/unverified.rs` | Miri | `driver::serial::tests::the_serial_repl_edits_and_runs_lines` | boundary |
+| `driver::unverified::SerialRepl::run` | `crates/bc_core/src/driver/unverified.rs` | Miri | `driver::serial::tests::the_serial_repl_edits_and_runs_lines` | boundary |
 | `driver::unverified::Session::eval_line` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
 | `driver::unverified::Session::run` | `crates/bc_core/src/driver/unverified.rs` | Miri | `a_session_runs_input_after_input` | boundary |
 | `driver::unverified::SourceUnits::new` | `crates/bc_core/src/driver/unverified.rs` | Miri | `running_the_units_one_at_a_time_is_running_the_source` | boundary |
@@ -140,6 +142,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `run_self_tests` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_all_zephyr_cases` | dyn, fmt |
 | `run_single_test` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_single_test_failure` | dyn, string |
 | `run_test_suite` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_single_test_failure` | dyn, fmt |
+| `show` | `crates/bc_zephyr/src/lib.rs` | Miri | `via run_repl_with` | string |
 | `zephyr_print` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_zephyr_console_writer` | fmt, ffi |
 | `zephyr_println` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_zephyr_console_writer` | fmt, ffi |
 | `zephyr_rust_main` | `crates/bc_zephyr/src/lib.rs` | Miri | `test_zephyr_rust_main_qemu`, `test_zephyr_rust_main_repl` | ffi, hw |
@@ -218,6 +221,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `heap_high_water` | `examples/m5stamp_c3/src/lib.rs` | Miri | `test_heap_high_water` | string |
 | `repl_banner` | `examples/m5stamp_c3/src/lib.rs` | Miri | `test_repl_banner` | fmt |
 | `run_self_tests` | `examples/m5stamp_c3/src/lib.rs` | Miri | `test_self_tests_pass`, `test_self_tests_report_failures` | fmt, dyn |
+| `write_ascii` | `examples/m5stamp_c3/src/lib.rs` | Miri | `via feed` | fmt |
 
 ### `bc_wasm`
 

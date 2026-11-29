@@ -7,11 +7,13 @@
 #![cfg(not(miri))]
 
 use bc_core::verified_kernels::{
+    REPL_ACTION_APPEND_CHAR, REPL_ACTION_BACKSPACE, REPL_ACTION_CTRL_C, REPL_ACTION_EVAL_LINE,
     verified_m5stamp_stack_within_budget, verified_repl_block_completeness,
+    verified_zephyr_repl_action,
 };
 use bc_core::{
-    BCNum, BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, InputRun, Lexer, Parser,
-    RunSummary, STDIN_SOURCE, UnitAccumulator, UnitOutcome,
+    BCNum, BcWriter, DEFAULT_MAX_DEPTH, Evaluator, ExtensionPolicy, Fed, InputRun, Lexer, Parser,
+    RunSummary, SERIAL_MAX_LINE, STDIN_SOURCE, SerialRepl, UnitAccumulator, UnitOutcome,
 };
 use num_bigint::BigInt;
 use proptest::prelude::*;
@@ -209,6 +211,99 @@ proptest! {
                 prop_assert_eq!(unit.map(|(text, _)| text), Some(core::mem::take(&mut buf)));
             }
         }
+    }
+}
+
+/// A serial REPL's evaluator, with the math library as on the embedded targets.
+fn serial_evaluator() -> (Evaluator, Shared, Shared) {
+    let out = Shared::default();
+    let err = Shared::default();
+    let mut ev = Evaluator::new(true, Box::new(out.clone()), Box::new(err.clone()));
+    ev.configure(64, 64, ExtensionPolicy::Allow);
+    (ev, out, err)
+}
+
+/// The terminal, output, diagnostics and end of `input` typed into a `SerialRepl`.
+fn serial_repl(input: &[u8], quit_ends: bool) -> (Vec<u8>, String, String, bool) {
+    let (ev, out, err) = serial_evaluator();
+    let mut repl = SerialRepl::new(ev, quit_ends);
+    let mut term = Vec::new();
+    for &b in input {
+        if repl.feed(b, &mut term) == Fed::Line {
+            repl.run();
+            repl.prompt(&mut term);
+        }
+    }
+    let out = out.0.lock().unwrap().clone();
+    let err = err.0.lock().unwrap().clone();
+    (term, out, err, repl.is_ended())
+}
+
+/// The same, by the loop that the Zephyr and M5Stamp REPLs ran before `SerialRepl`.
+fn serial_old_loop(input: &[u8], quit_ends: bool) -> (Vec<u8>, String, String, bool) {
+    let (mut ev, out, err) = serial_evaluator();
+    let mut acc = UnitAccumulator::new();
+    let mut line = Vec::new();
+    let mut term = Vec::new();
+    let mut ended = false;
+    for &b in input {
+        if ended {
+            break;
+        }
+        match verified_zephyr_repl_action(b, line.len(), SERIAL_MAX_LINE) {
+            REPL_ACTION_EVAL_LINE => {
+                term.extend_from_slice(b"\r\n");
+                line.push(b'\n');
+                let outcome = acc
+                    .push_line(&line)
+                    .map(|(unit, first)| ev.run_unit(&unit, STDIN_SOURCE, first));
+                line.clear();
+                if quit_ends && outcome == Some(UnitOutcome::Quit) {
+                    ended = true;
+                    continue;
+                }
+                if outcome.is_some() && !quit_ends {
+                    ev.clear_quit();
+                }
+                term.extend_from_slice(if acc.is_pending() { b"... " } else { b"bc> " });
+            }
+            REPL_ACTION_BACKSPACE => {
+                line.pop();
+                term.extend_from_slice(b"\x08 \x08");
+            }
+            REPL_ACTION_CTRL_C => {
+                line.clear();
+                acc.clear();
+                term.extend_from_slice(b"^C\r\nbc> ");
+            }
+            REPL_ACTION_APPEND_CHAR => {
+                line.push(b);
+                term.push(b);
+            }
+            _ => {}
+        }
+    }
+    let out = out.0.lock().unwrap().clone();
+    let err = err.0.lock().unwrap().clone();
+    (term, out, err, ended)
+}
+
+proptest! {
+    /// `SerialRepl` behaves as the embedded REPLs' loop did, with either meaning of `quit`.
+    #[test]
+    fn prop_serial_repl_matches_the_old_loop(
+        pieces in prop::collection::vec(
+            prop::sample::select(vec![
+                &b"1"[..], b"x = 2", b"x", b"1/0", b"@", b"quit", b"{", b"}", b"/*", b"*/",
+                b"\"", b"\\", b"define f(x) {", b"return (x)", b"f(3)", b"\r", b"\n", b"\n",
+                b"\x08", b"\x7f", b"\x03", b"\x01", b"\x1b", b"\xff", b";", b" ",
+            ]),
+            0..60,
+        ),
+        quit_ends in any::<bool>(),
+    ) {
+        let input = pieces.concat();
+        prop_assert_eq!(serial_repl(&input, quit_ends), serial_old_loop(&input, quit_ends));
     }
 }
 

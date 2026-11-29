@@ -14,18 +14,14 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use bc_core::verified_kernels::{
-    M5STAMP_MAX_STACK_PERCENT, REPL_ACTION_APPEND_CHAR, REPL_ACTION_BACKSPACE, REPL_ACTION_CTRL_C,
-    REPL_ACTION_EVAL_LINE, verified_cli_initial_scale, verified_m5stamp_stack_within_budget,
-    verified_zephyr_repl_action,
-};
-use bc_core::{BcWriter, Evaluator, STDIN_SOURCE, UnitAccumulator};
+use bc_core::verified_kernels::{M5STAMP_MAX_STACK_PERCENT, verified_m5stamp_stack_within_budget};
+use bc_core::{BcWriter, Evaluator, ExtensionPolicy, Fed, SERIAL_MAX_LINE, SerialRepl};
 use bc_qemu_riscv32::SelfTest;
 use bc_qemu_riscv32::stack_workloads::Workload;
 use core::fmt::Write;
 
-/// Longest input line the serial REPL accepts (see `bc_zephyr::REPL_MAX_LINE`).
-pub const REPL_MAX_LINE: usize = 1024;
+/// Longest input line the serial REPL accepts ([`SERIAL_MAX_LINE`]).
+pub const REPL_MAX_LINE: usize = SERIAL_MAX_LINE;
 
 /// Nesting limit (`docs/COMPATIBILITY.md` §2). At 128 levels the self-tests use about 34 KB of
 /// the 185 KB stack and 89 KB of the 128 KiB heap on the board (the stack budget is
@@ -154,27 +150,23 @@ pub fn repl_banner<W: Write>(out: &mut W) {
 }
 
 /// The serial REPL: an evaluator that keeps its variables and functions, the line being typed,
-/// and the lines of an input unit not yet complete.
+/// and the lines of an input unit not yet complete (`bc_core::SerialRepl`).
 pub struct Repl {
-    evaluator: Evaluator,
-    line: Vec<u8>,
-    acc: UnitAccumulator,
+    repl: SerialRepl,
+    term: Vec<u8>,
 }
 
 impl Repl {
     // coverage: miri(test_repl_ignores_failed_and_empty_reads); why: dyn
     /// A REPL with the math library and its initial `scale` of 20 (as with `bc -l`), the nesting
     /// limit [`M5STAMP_MAX_DEPTH`], and `out` and `err` as the evaluator's output and
-    /// diagnostics.
+    /// diagnostics. There is no process to exit on bare metal, so `quit` only ends its unit.
     pub fn new(out: Box<dyn BcWriter>, err: Box<dyn BcWriter>) -> Self {
         let mut evaluator = Evaluator::new(true, out, err);
-        evaluator.set_scale(verified_cli_initial_scale(true));
-        evaluator.max_depth = M5STAMP_MAX_DEPTH;
-        evaluator.max_eval_depth = M5STAMP_MAX_DEPTH;
+        evaluator.configure(M5STAMP_MAX_DEPTH, M5STAMP_MAX_DEPTH, ExtensionPolicy::Allow);
         Repl {
-            evaluator,
-            line: Vec::new(),
-            acc: UnitAccumulator::new(),
+            repl: SerialRepl::new(evaluator, false),
+            term: Vec::new(),
         }
     }
 
@@ -189,43 +181,26 @@ impl Repl {
     }
 
     // coverage: miri(via poll); why: fmt, dyn
-    /// Handles one byte typed at the terminal.
+    /// Handles one byte typed at the terminal. The evaluator writes to the same port, so the
+    /// echo of a line is written before its unit runs, and the prompt after.
     fn feed<W: Write>(&mut self, byte: u8, term: &mut W) {
-        match verified_zephyr_repl_action(byte, self.line.len(), REPL_MAX_LINE) {
-            REPL_ACTION_EVAL_LINE => {
-                let _ = term.write_str("\r\n");
-                self.line.push(b'\n');
-                // Lines are grouped into input units exactly as in the CLI. There is no
-                // process to exit on bare metal, so `quit` only ends the current unit.
-                if let Some((unit, first_line)) = self.acc.push_line(&self.line) {
-                    self.evaluator.run_unit(&unit, STDIN_SOURCE, first_line);
-                    self.evaluator.clear_quit();
-                }
-                self.line.clear();
-                let _ = term.write_str(if self.acc.is_pending() {
-                    "... "
-                } else {
-                    "bc> "
-                });
-            }
-            REPL_ACTION_BACKSPACE => {
-                self.line.pop();
-                let _ = term.write_str("\x08 \x08");
-            }
-            REPL_ACTION_CTRL_C => {
-                // Cancels the current line and any pending multi-line unit.
-                self.line.clear();
-                self.acc.clear();
-                let _ = term.write_str("^C\r\nbc> ");
-            }
-            // Characters beyond REPL_MAX_LINE are ignored so typing cannot exhaust the heap.
-            REPL_ACTION_APPEND_CHAR => {
-                self.line.push(byte);
-                let _ = term.write_char(byte as char);
-            }
-            // Other control characters, and backspace on an empty line.
-            _ => {}
+        self.term.clear();
+        let fed = self.repl.feed(byte, &mut self.term);
+        write_ascii(&self.term, term);
+        if fed == Fed::Line {
+            self.repl.run();
+            self.term.clear();
+            self.repl.prompt(&mut self.term);
+            write_ascii(&self.term, term);
         }
+    }
+}
+
+// coverage: miri(via feed); why: fmt
+/// Writes the echo or a prompt, which are ASCII, to the terminal.
+fn write_ascii<W: Write>(bytes: &[u8], term: &mut W) {
+    for &c in bytes {
+        let _ = term.write_char(char::from(c));
     }
 }
 
@@ -370,6 +345,21 @@ mod tests {
         assert!(term.contains("quit\r\nbc> 7\r\nbc> "));
         // A control character is neither echoed nor kept.
         assert!(term.ends_with("7\r\nbc> \r\nbc> "));
+    }
+
+    #[test]
+    fn test_repl_echo_comes_before_the_output_on_one_port() {
+        // On the board the evaluator and the terminal write to the same serial port.
+        let port = SharedBuffer::default();
+        let mut term = port.clone();
+        let mut repl = Repl::new(Box::new(port.clone()), Box::new(port.clone()));
+        for &b in b"2^10\n@\n" {
+            repl.poll::<(), _>(Ok(1), &[b], &mut term);
+        }
+        assert_eq!(
+            *port.0.borrow(),
+            "2^10\r\n1024\nbc> @\r\n(standard_in) 2: illegal character: @\nbc> "
+        );
     }
 
     #[test]

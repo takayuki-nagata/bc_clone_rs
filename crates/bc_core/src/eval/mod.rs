@@ -813,7 +813,13 @@ impl Evaluator {
             self.settings_view() == (self.extension_policy, self.max_depth, self.max_eval_depth),
             self.out_view() == out_log(&self.stdout_writer),
             self.err_view() == err_log(&self.stderr_writer),
+            self.quit_view() == self.quit_flag,
     {
+    }
+
+    /// Whether a `quit` request is pending (`request_quit`).
+    pub closed spec fn quit_view(self) -> bool {
+        self.quit_flag
     }
 
     /// Stops processing after the current unit, as `quit` does.
@@ -828,6 +834,8 @@ impl Evaluator {
     pub fn clear_quit(&mut self)
         ensures
             old(self).inv() ==> final(self).inv(),
+            !old(self).quit_view() ==> *final(self) == *old(self),
+            !final(self).quit_view(),
     {
         self.quit_flag = false;
     }

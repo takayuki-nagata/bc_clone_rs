@@ -7,7 +7,9 @@
 
 use alloc::vec::Vec;
 
-use super::{InputRun, RunSummary, Session, SourceUnits, UnitAccumulator, UnitOutcome};
+use super::{
+    Fed, InputRun, RunSummary, SerialRepl, Session, SourceUnits, UnitAccumulator, UnitOutcome,
+};
 use crate::eval::Evaluator;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin::Ghost;
@@ -114,6 +116,26 @@ impl Session {
     // coverage: miri(a_session_runs_input_after_input); why: boundary
     pub fn eval_line(&mut self, code: &[u8]) -> RunSummary {
         self.eval_line_ref(code)
+    }
+}
+
+impl SerialRepl {
+    /// Handles the byte `b` typed at the console: edits the line, or ends it and keeps the unit
+    /// it completes, if any. Appends the echo to `term`; after [`Fed::Line`], the front end
+    /// writes the echo, calls [`SerialRepl::run`], writes the evaluator's output if it holds it
+    /// back, and then calls [`SerialRepl::prompt`].
+    #[verifier::external_body]
+    // coverage: miri(driver::serial::tests::the_serial_repl_edits_and_runs_lines); why: boundary
+    pub fn feed(&mut self, b: u8, term: &mut Vec<u8>) -> Fed {
+        self.feed_ref(b, term)
+    }
+
+    /// Runs the unit that the last line completed ([`Fed::Line`]), if any, and returns its
+    /// outcome.
+    #[verifier::external_body]
+    // coverage: miri(driver::serial::tests::the_serial_repl_edits_and_runs_lines); why: boundary
+    pub fn run(&mut self) -> Option<UnitOutcome> {
+        self.run_ref()
     }
 }
 

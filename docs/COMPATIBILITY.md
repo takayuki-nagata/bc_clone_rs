@@ -162,6 +162,17 @@ process may abort, as GNU `bc` does.
   otherwise replace with "ignore" (an ignored SIGPIPE inherited from the parent is not kept), so
   a closed pipe (`bc_clone f | head -1`) ends `bc_clone` by the signal, even inside a unit that
   never ends. On Windows, Ctrl-C ends the process with the console's default action.
+- **The serial REPLs of the embedded targets** (Zephyr and the M5Stamp C3, `bc_core::SerialRepl`;
+  specified in `crates/bc_spec/src/serial.rs`) group the lines typed into input units as
+  standard input does and run each one as standard input (`(standard_in)`). They edit the line
+  being typed themselves: carriage return or newline ends it; backspace or DEL erases its last
+  character (echo `\b \b`); a printable ASCII character is appended and echoed while the line
+  is shorter than 1024 characters, and every other byte is ignored. Ctrl-C discards the line
+  and an unfinished unit (echo `^C`, then a new prompt); the discarded lines still count in the
+  line numbers of later diagnostics. The prompt is `bc> `, or `... ` while a unit is
+  unfinished. `quit` ends the REPL on Zephyr; on the M5Stamp C3, which has no process to end, it
+  ends only its unit. POSIX does not describe an interactive editor, so these are
+  implementation-defined.
 - **Exit status**: 0 when all input was processed without any error. 1 when any syntax or runtime
   error occurred (processing still continues to the end), when an option is invalid, when a file
   cannot be opened, or when standard output cannot be written. Warnings do not change the exit

@@ -43,7 +43,9 @@
 //!
 //! **Not modeled** (the oracle exits with `NOT_MODELED`): `-l`, SIGINT,
 //! unreadable files, memory exhaustion. Standard input is one text, also when `bc_clone` reads
-//! it interactively line by line (`InputRun::run_line`); the oracle prints its output at the end. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
+//! it interactively line by line (`InputRun::run_line`); the oracle prints its output at the end.
+//! The serial REPL of the embedded targets is specified in `serial` with `spec fn`s only: the
+//! oracle does not run it. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
 //! the release build of `bc_clone`) and `BC_SPEC_MAX_EVAL_DEPTH` sets `max_eval_depth` (default
 //! 2000000, as `bc_clone`).
 
@@ -68,6 +70,8 @@ pub mod output;
 pub mod parser;
 pub mod persist;
 pub mod power;
+#[cfg(verus_keep_ghost)]
+pub mod serial;
 pub mod spec_num;
 pub mod top;
 pub mod values;

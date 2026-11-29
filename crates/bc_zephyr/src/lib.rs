@@ -12,13 +12,13 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use bc_core::verified_kernels::verified_qemu_test_exit_code;
-use bc_core::verified_kernels::{
-    REPL_ACTION_APPEND_CHAR, REPL_ACTION_BACKSPACE, REPL_ACTION_CTRL_C, REPL_ACTION_EVAL_LINE,
-    ZephyrInput, verified_cli_initial_scale, verified_zephyr_input, verified_zephyr_repl_action,
+use bc_core::verified_kernels::{ZephyrInput, verified_zephyr_input};
+use bc_core::{
+    BcWriter, Evaluator, ExtensionPolicy, Fed, SERIAL_MAX_LINE, STDIN_SOURCE, SerialRepl,
 };
-use bc_core::{BcWriter, Evaluator, STDIN_SOURCE, UnitAccumulator, UnitOutcome};
 use core::cell::RefCell;
 use core::fmt::Write;
 
@@ -396,12 +396,12 @@ pub fn run_repl_with<G, P, S, W>(
     let out_buf = SharedBuffer::default();
     let err_buf = SharedBuffer::default();
     let mut evaluator = Evaluator::new(true, Box::new(out_buf.clone()), Box::new(err_buf.clone()));
-    // The math library is loaded, so `scale` starts at 20, as with `bc -l`.
-    evaluator.set_scale(verified_cli_initial_scale(true));
-    evaluator.max_depth = ZEPHYR_MAX_DEPTH;
-    evaluator.max_eval_depth = ZEPHYR_MAX_DEPTH;
-    let mut line_buf = String::new();
-    let mut acc = UnitAccumulator::new();
+    // The math library is loaded, so `configure` sets `scale` to 20, as with `bc -l`.
+    evaluator.configure(ZEPHYR_MAX_DEPTH, ZEPHYR_MAX_DEPTH, ExtensionPolicy::Allow);
+    // The editing, the grouping of lines into units (as in the CLI, so multi-line blocks and
+    // POSIX function definitions work) and `quit`, which ends the REPL, are `SerialRepl`'s.
+    let mut repl = SerialRepl::new(evaluator, true);
+    let mut term = Vec::new();
     let mut steps = 0;
 
     loop {
@@ -420,49 +420,46 @@ pub fn run_repl_with<G, P, S, W>(
             }
             ZephyrInput::Byte(b) => b,
         };
-        match verified_zephyr_repl_action(b, line_buf.len(), REPL_MAX_LINE) {
-            REPL_ACTION_EVAL_LINE => {
-                print_str("\r\n");
-                line_buf.push('\n');
-                // Lines are grouped into input units exactly as in the CLI, so multi-line
-                // blocks and POSIX function definitions work.
-                let outcome = acc
-                    .push_line(line_buf.as_bytes())
-                    .map(|(unit, first_line)| evaluator.run_unit(&unit, STDIN_SOURCE, first_line));
-                line_buf.clear();
-                for buf in [&out_buf, &err_buf] {
-                    let text = core::mem::take(&mut *buf.0.borrow_mut());
-                    if !text.is_empty() {
-                        print_str(&text);
-                    }
+        term.clear();
+        let fed = repl.feed(b, &mut term);
+        show(&term, &mut putc, &mut print_str);
+        if fed == Fed::Line {
+            // The evaluator writes to the buffers, which follow the echo of the line.
+            repl.run();
+            for buf in [&out_buf, &err_buf] {
+                let text = core::mem::take(&mut *buf.0.borrow_mut());
+                if !text.is_empty() {
+                    print_str(&text);
                 }
-                if outcome == Some(UnitOutcome::Quit) {
-                    break;
-                }
-                print_str(if acc.is_pending() { "... " } else { "bc> " });
             }
-            REPL_ACTION_BACKSPACE => {
-                line_buf.pop();
-                print_str("\x08 \x08");
+            if repl.is_ended() {
+                break;
             }
-            REPL_ACTION_CTRL_C => {
-                line_buf.clear();
-                acc.clear();
-                print_str("^C\r\nbc> ");
-            }
-            // Characters beyond REPL_MAX_LINE are ignored so typing cannot exhaust the heap.
-            REPL_ACTION_APPEND_CHAR => {
-                line_buf.push(b as char);
-                putc(b as char);
-            }
-            _ => {}
+            term.clear();
+            repl.prompt(&mut term);
+            show(&term, &mut putc, &mut print_str);
         }
     }
 }
 
-/// Longest input line the serial REPL accepts. Further characters are ignored (not echoed) so
-/// that typing cannot exhaust the 64 KiB heap.
-pub const REPL_MAX_LINE: usize = 1024;
+// coverage: miri(via run_repl_with); why: string
+/// Writes what the REPL shows: the echo of a character typed with `putc`, anything else (the
+/// line's end, an erased character, Ctrl-C, a prompt), which is ASCII, with `print_str`.
+fn show(term: &[u8], putc: &mut impl FnMut(char), print_str: &mut impl FnMut(&str)) {
+    match term {
+        [] => {}
+        [c] => putc(char::from(*c)),
+        bytes => {
+            if let Ok(text) = core::str::from_utf8(bytes) {
+                print_str(text);
+            }
+        }
+    }
+}
+
+/// Longest input line the serial REPL accepts ([`SERIAL_MAX_LINE`]). Further characters are
+/// ignored (not echoed) so that typing cannot exhaust the 64 KiB heap.
+pub const REPL_MAX_LINE: usize = SERIAL_MAX_LINE;
 
 // coverage: miri(test_run_repl_direct); why: ffi, hw
 /// Runs the interactive serial REPL loop using Zephyr hardware shims.

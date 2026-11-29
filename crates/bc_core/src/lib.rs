@@ -55,7 +55,8 @@ mod trusted_dual;
 pub mod verified_kernels;
 
 pub use driver::{
-    InputRun, RunSummary, STDIN_SOURCE, Session, SourceUnits, UnitAccumulator, UnitOutcome,
+    Fed, InputRun, RunSummary, SERIAL_MAX_LINE, STDIN_SOURCE, SerialRepl, Session, SourceUnits,
+    UnitAccumulator, UnitOutcome,
 };
 pub use error::{BcError, RuntimeError};
 pub use eval::{BcWriter, ErrWriter, Evaluator, WrappedStdout};

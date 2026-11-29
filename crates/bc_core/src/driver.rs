@@ -24,6 +24,7 @@ use crate::verified_kernels::{
 };
 use trusted::{append_bytes, subslice};
 
+mod serial;
 mod session;
 mod trusted;
 mod unverified;
@@ -45,6 +46,7 @@ use bc_spec::top::{
     Input, Options, RunState, at_line, ext_diags, initial, run, run_inputs, run_parse_result,
     run_parsed_unit, run_unit as spec_run_unit, run_units, unit_too_long_msg,
 };
+pub use serial::{Fed, SERIAL_MAX_LINE, SerialRepl};
 pub use session::Session;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin::Ghost;
@@ -605,6 +607,30 @@ pub(crate) open spec fn acc_step(old: UnitAccumulator, new: UnitAccumulator, lin
     }
 }
 
+/// `acc_step`, with `cap` as the line count's limit (`usize::MAX` for the accumulator itself).
+pub(crate) open spec fn acc_step_cap(old: UnitAccumulator, new: UnitAccumulator, line: Seq<u8>, r: Option<(Vec<u8>, usize)>, cap: u64) -> bool {
+    let b2 = old.buf_view().add(line);
+    let start2 = if old.buf_view().len() == 0 { old.next_view() } else { old.start_view() };
+    let next2 = if line.len() > 0 && line[line.len() - 1] == 10u8 && old.next_view() < cap { (old.next_view() + 1) as u64 } else { old.next_view() };
+    &&& new.next_view() == next2
+    &&& new.start_view() == start2
+    &&& if unit_pending(b2) {
+        new.buf_view() == b2 && r is None
+    } else {
+        new.buf_view().len() == 0 && (r matches Some((text, first)) && text@ == b2 && first as u64 == start2)
+    }
+}
+
+/// Below the accumulator's limit, its step is `acc_step`.
+proof fn lemma_acc_step_of_cap(old: UnitAccumulator, new: UnitAccumulator, line: Seq<u8>, r: Option<(Vec<u8>, usize)>)
+    requires
+        acc_step_cap(old, new, line, r, usize::MAX as u64),
+        old.next_ok(0),
+    ensures
+        acc_step(old, new, line, r),
+{
+}
+
 impl UnitAccumulator {
     pub closed spec fn buf_view(self) -> Seq<u8> {
         self.buf@
@@ -656,7 +682,7 @@ impl UnitAccumulator {
             line@.len() > 0 ==> old(self).buf_view().len() + line@.len() < usize::MAX,
         ensures
             final(self).inv(),
-            line@.len() > 0 && old(self).next_ok(0) ==> acc_step(*old(self), *final(self), line@, r),
+            line@.len() > 0 ==> acc_step_cap(*old(self), *final(self), line@, r, usize::MAX as u64),
             forall|n: int| old(self).next_ok(n + 1) ==> final(self).next_ok(n),
     {
         if self.buf.is_empty() {
@@ -713,7 +739,10 @@ impl UnitAccumulator {
     }
 
     /// Whether lines of an incomplete unit are waiting for more input (e.g. an open `{`).
-    pub fn is_pending(&self) -> bool {
+    pub fn is_pending(&self) -> (r: bool)
+        ensures
+            r == (self.buf_view().len() > 0),
+    {
         !self.buf.is_empty()
     }
 
@@ -721,6 +750,10 @@ impl UnitAccumulator {
     pub fn clear(&mut self)
         ensures
             final(self).inv(),
+            final(self).buf_view().len() == 0,
+            final(self).start_view() == old(self).start_view(),
+            final(self).next_view() == old(self).next_view(),
+            forall|n: int| old(self).next_ok(n) ==> final(self).next_ok(n),
     {
         self.buf.clear();
         self.scanned = 0;
@@ -938,6 +971,9 @@ impl UnitCursor {
             self.pos = end;
             let r = self.acc.push_line_ref(line);
             proof {
+                if line@.len() > 0 && a0.next_ok(0) {
+                    lemma_acc_step_of_cap(a0, self.acc, line@, r);
+                }
                 let t = text@.skip(pos as int);
                 assert(t.len() > 0);
                 assert(take_line(t).1.len() < t.len());
@@ -1729,6 +1765,11 @@ impl InputRun {
         }
         let r = self.lines.push_line_ref(line);
         let ghost a1 = self.lines;
+        proof {
+            if line@.len() > 0 && a0.next_ok(0) {
+                lemma_acc_step_of_cap(a0, a1, line@, r);
+            }
+        }
         match r {
             None => {
                 proof {
