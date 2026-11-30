@@ -30,7 +30,8 @@ impl Evaluator {
     pub fn run_unit(&mut self, unit: &[u8], source: &[u8], first_line: usize) -> UnitOutcome {
         let policy = self.extension_policy;
         let max_depth = self.max_depth;
-        self.run_unit_ref(unit, source, first_line, policy, max_depth, Ghost(arbitrary()), Ghost(arbitrary()), Ghost(arbitrary()))
+        let max_eval_depth = self.max_eval_depth;
+        self.run_unit_ref(unit, source, first_line, policy, max_depth, max_eval_depth, Ghost(arbitrary()), Ghost(arbitrary()), Ghost(arbitrary()))
     }
 
     /// Splits `text` into units and runs each one, continuing after errors until the end of
@@ -49,7 +50,8 @@ impl Evaluator {
     pub fn run_next_unit(&mut self, units: &mut SourceUnits, source: &[u8]) -> Option<UnitOutcome> {
         let policy = self.extension_policy;
         let limit = self.max_depth;
-        self.run_next_source_unit_ref(units, source, policy, limit, Ghost(arbitrary()), Ghost(arbitrary()))
+        let eval_limit = self.max_eval_depth;
+        self.run_next_source_unit_ref(units, source, policy, limit, eval_limit, Ghost(arbitrary()), Ghost(arbitrary()))
     }
 }
 

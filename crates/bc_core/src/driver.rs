@@ -30,7 +30,9 @@ mod trusted;
 mod unverified;
 use alloc::rc::Rc;
 #[cfg(verus_keep_ghost)]
-use bc_spec::eval::{EState, bytes_add, with_call, with_depth, with_err, with_flags};
+use bc_spec::eval::{
+    EState, bytes_add, with_call, with_depth, with_err, with_flags, with_max_depth,
+};
 #[cfg(verus_keep_ghost)]
 use bc_spec::fuel::done;
 #[cfg(verus_keep_ghost)]
@@ -44,7 +46,7 @@ use bc_spec::parser::{ExtUse, PCfg, PErr, PR, PState, parse_unit, pr_err};
 #[cfg(verus_keep_ghost)]
 use bc_spec::top::{
     Input, Options, RunState, at_line, ext_diags, initial, run, run_inputs, run_parse_result,
-    run_parsed_unit, run_unit as spec_run_unit, run_units, unit_too_long_msg,
+    run_parsed_unit, run_unit as spec_run_unit, run_units, unit_start, unit_too_long_msg,
 };
 pub use serial::{Fed, SERIAL_MAX_LINE, SerialRepl};
 pub use session::Session;
@@ -116,22 +118,26 @@ type SpecExt = Seq<ExtUse>;
 type SpecExt = ();
 
 /// The evaluator between units corresponds to the specification's state `st`: once both reset
-/// the depth and the invocation `ibase` (as `run_unit` does), `r_state` holds.
+/// the depth, the invocation `ibase` and the evaluation limit (as `run_unit` does, taking the
+/// limit from the options), `r_state` holds.
 pub(crate) open spec fn r_top(e: Evaluator, st: EState) -> bool {
-    r_state(Evaluator { eval_depth: 0, invocation_ibase: None, ..e }, with_call(with_depth(st, 0), st.calls, false, st.inv_ibase))
+    r_state(
+        Evaluator { eval_depth: 0, invocation_ibase: None, max_eval_depth: 0, ..e },
+        with_max_depth(with_call(with_depth(st, 0), st.calls, false, st.inv_ibase), 0),
+    )
 }
 
-/// The options of the specification are the evaluator's extension policy and nesting limit.
+/// The options of the specification are the evaluator's extension policy and nesting limits.
 pub(crate) open spec fn r_opts(e: Evaluator, opts: Options) -> bool {
-    &&& r_settings(e.extension_policy, e.max_depth, opts)
-    &&& opts.max_eval_depth == e.max_eval_depth as u64
+    r_settings(e.extension_policy, e.max_depth, e.max_eval_depth, opts)
 }
 
-/// The options of the specification are this extension policy and nesting limit.
-pub(crate) open spec fn r_settings(policy: ExtensionPolicy, max_depth: usize, opts: Options) -> bool {
+/// The options of the specification are this extension policy and these nesting limits.
+pub(crate) open spec fn r_settings(policy: ExtensionPolicy, max_depth: usize, max_eval_depth: usize, opts: Options) -> bool {
     &&& opts.reject_extensions == (policy == ExtensionPolicy::Reject)
     &&& opts.warn_extensions == (policy == ExtensionPolicy::Warn)
     &&& opts.max_depth == max_depth as u64
+    &&& opts.max_eval_depth == max_eval_depth as u64
 }
 
 /// The parser configuration of the specification's `run_unit`.
@@ -370,28 +376,29 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "three of them are the Ghost arguments of the refinement proof"
     )]
-    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &[u8], first_line: usize, policy: ExtensionPolicy, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: UnitOutcome)
+    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &[u8], first_line: usize, policy: ExtensionPolicy, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: UnitOutcome)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
-            (r_top(*old(self), rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && r_parsed(parsed, ext@, code, p))
+            (r_top(*old(self), rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && opts.max_eval_depth == eval_limit as u64 && r_parsed(parsed, ext@, code, p))
                 ==> r_outcome(r, *final(self), rs, run_parse_result(opts, rs, source@, first_line as u64, p)),
     {
-        let ghost hyp = r_top(*self, rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && r_parsed(parsed, ext@, code, p);
+        let ghost hyp = r_top(*self, rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && opts.max_eval_depth == eval_limit as u64 && r_parsed(parsed, ext@, code, p);
         let ghost first = first_line as u64;
         let ghost src = source@;
         let ghost rs2 = run_parse_result(opts, rs, src, first, p);
-        let ghost st0 = with_call(with_depth(rs.st, 0), rs.st.calls, false, rs.st.inv_ibase);
+        let ghost st0 = unit_start(opts, rs.st);
         let ghost e_old = *self;
         // A unit starts at the top level; this also recovers if a front end caught a panic in
         // the middle of the previous unit.
         self.eval_depth = 0;
         self.invocation_ibase = None;
+        self.max_eval_depth = eval_limit;
         proof {
             lemma_inv_frame(e_old, *self);
             if hyp {
-                assert(*self == (Evaluator { eval_depth: 0, invocation_ibase: None, ..e_old }));
+                assert(*self == (Evaluator { eval_depth: 0, invocation_ibase: None, max_eval_depth: eval_limit, ..e_old }));
                 assert(r_state(*self, st0));
             }
         }
@@ -499,15 +506,16 @@ verus! {
 
 impl Evaluator {
     /// `run_unit`: the refinement theorem of one unit, against the specification's `run_unit`.
-    /// A nesting limit that leaves no room to count is not a limit at all, and is lowered to one
-    /// that is still out of reach.
+    /// A syntax nesting limit `limit` that leaves no room to count is not a limit at all, and is
+    /// lowered to one that is still out of reach; the evaluation limit `eval_limit` is stored in
+    /// the evaluator as given when the unit starts.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &[u8], first_line: usize, policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: UnitOutcome)
+    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &[u8], first_line: usize, policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: UnitOutcome)
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
-            (r_top(*old(self), rs.st) && r_settings(policy, limit, opts) && u.line == first_line as u64 && u.text == unit@
+            (r_top(*old(self), rs.st) && r_settings(policy, limit, eval_limit, opts) && u.line == first_line as u64 && u.text == unit@
                 && limit < usize::MAX - 2)
                 ==> r_outcome(r, *final(self), rs, spec_run_unit(opts, rs, source@, u)),
     {
@@ -517,9 +525,9 @@ impl Evaluator {
             let too_long = Err(BcError::Syntax { line: 1, message: unit_too_long_text() });
             let none = Vec::new();
             proof { assert(r_ext(none@, e0.ext)); }
-            let r = self.run_parsed(too_long, &none, Code { nodes: Vec::new() }, source, first_line, policy, Ghost(opts), Ghost(rs), Ghost(p));
+            let r = self.run_parsed(too_long, &none, Code { nodes: Vec::new() }, source, first_line, policy, eval_limit, Ghost(opts), Ghost(rs), Ghost(p));
             proof {
-                let st0 = with_call(with_depth(rs.st, 0u64), rs.st.calls, false, rs.st.inv_ibase);
+                let st0 = unit_start(opts, rs.st);
                 let src = source@;
                 assert(ext_diags(e0.ext, src, first_line as u64, opts.reject_extensions) == Seq::<u8>::empty());
                 assert(st0.err.s.add(Seq::<u8>::empty()) =~= st0.err.s);
@@ -532,7 +540,7 @@ impl Evaluator {
         let ghost cfg = PCfg { record_extensions: policy != ExtensionPolicy::Allow, max_depth: max_depth as u64 };
         let (parsed, extension_uses, code) = parse_unit_ref(unit, policy, max_depth, Ghost(cfg));
         let ghost p = parse_unit(tokenize(unit@), cfg);
-        self.run_parsed(parsed, &extension_uses, code, source, first_line, policy, Ghost(opts), Ghost(rs), Ghost(p))
+        self.run_parsed(parsed, &extension_uses, code, source, first_line, policy, eval_limit, Ghost(opts), Ghost(rs), Ghost(p))
     }
 }
 
@@ -1054,49 +1062,50 @@ proof fn lemma_run_units_first(opts: Options, rs: RunState, src: Seq<u8>, us: Se
 
 /// The hypothesis of the theorem of a step: the state corresponds to the specification's and the
 /// settings to its options.
-pub(crate) open spec fn r_step_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState) -> bool {
+pub(crate) open spec fn r_step_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState) -> bool {
     &&& r_top(e, rs.st)
-    &&& r_settings(policy, limit, opts)
+    &&& r_settings(policy, limit, eval_limit, opts)
     &&& limit < usize::MAX - 2
 }
 
 /// The theorem of a step: `None` at the end of the units, and otherwise the outcome of the first
 /// unit.
-pub(crate) open spec fn r_step(r: Option<UnitOutcome>, e0: Evaluator, e: Evaluator, rest0: Seq<Unit>, rest: Seq<Unit>, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState, src: Seq<u8>) -> bool {
+pub(crate) open spec fn r_step(r: Option<UnitOutcome>, e0: Evaluator, e: Evaluator, rest0: Seq<Unit>, rest: Seq<Unit>, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState, src: Seq<u8>) -> bool {
     match r {
         None => rest0.len() == 0 && rest.len() == 0 && e == e0,
         Some(o) => {
             &&& rest0.len() > 0
             &&& rest == rest0.drop_first()
-            &&& r_step_pre(e0, policy, limit, opts, rs) ==> r_outcome(o, e, rs, spec_run_unit(opts, rs, src, rest0[0]))
+            &&& r_step_pre(e0, policy, limit, eval_limit, opts, rs) ==> r_outcome(o, e, rs, spec_run_unit(opts, rs, src, rest0[0]))
         },
     }
 }
 
 impl Evaluator {
     /// `run_next_unit`: one step of the specification's `run_units` on the units not yet run.
-    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
         requires
             old(self).inv(),
             old(units).inv(),
         ensures
             final(self).inv(),
             final(units).inv(),
-            r_step(r, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, opts, rs, source@),
+            r_step(r, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, eval_limit, opts, rs, source@),
     {
-        self.run_next_unit_ref(units.text.as_slice(), &mut units.cur, source, policy, limit, Ghost(opts), Ghost(rs))
+        self.run_next_unit_ref(units.text.as_slice(), &mut units.cur, source, policy, limit, eval_limit, Ghost(opts), Ghost(rs))
     }
 
     /// One step of the specification's `run_units` on the units of `text` not yet split off.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
         requires
             old(self).inv(),
             old(cur).inv(text@),
         ensures
             final(self).inv(),
             final(cur).inv(text@),
-            r_step(r, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, opts, rs, source@),
+            r_step(r, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, eval_limit, opts, rs, source@),
     {
         let ghost rest0 = cur.rest(text@);
         match cur.next_unit_ref(text) {
@@ -1107,7 +1116,7 @@ impl Evaluator {
                     assert(rest0.drop_first() =~= cur.rest(text@));
                 }
                 let ghost su = unit_of(u);
-                Some(self.run_unit_ref(u.0.as_slice(), source, u.1, policy, limit, Ghost(opts), Ghost(rs), Ghost(su)))
+                Some(self.run_unit_ref(u.0.as_slice(), source, u.1, policy, limit, eval_limit, Ghost(opts), Ghost(rs), Ghost(su)))
             },
         }
     }
@@ -1124,22 +1133,25 @@ impl Evaluator {
     {
         let policy = self.extension_policy;
         let limit = self.max_depth;
-        self.run_text_ref(text, source, policy, limit, Ghost(opts), Ghost(rs))
+        let eval_limit = self.max_eval_depth;
+        self.run_text_ref(text, source, policy, limit, eval_limit, Ghost(opts), Ghost(rs))
     }
 
     /// The units of `text` run one after another with the extension policy `policy` and the
-    /// nesting limit `limit`, until the end of the text or `quit`.
-    pub(crate) fn run_text_ref(&mut self, text: &[u8], source: &[u8], policy: ExtensionPolicy, limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
+    /// nesting limits `limit` (syntax) and `eval_limit` (evaluation), until the end of the text
+    /// or `quit`.
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    pub(crate) fn run_text_ref(&mut self, text: &[u8], source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
         requires
             old(self).inv(),
             text@.len() < usize::MAX - 2,
         ensures
             final(self).inv(),
-            r_text(r, *old(self), *final(self), policy, limit, opts, rs, source@, text@),
+            r_text(r, *old(self), *final(self), policy, limit, eval_limit, opts, rs, source@, text@),
     {
         let ghost src = source@;
         let ghost goal = run_units(opts, rs, src, split_units(text@));
-        let ghost hyp = r_text_pre(*self, policy, limit, opts, rs);
+        let ghost hyp = r_text_pre(*self, policy, limit, eval_limit, opts, rs);
         let mut units = UnitCursor::new();
         proof { units.lemma_fresh(text@); }
         let mut summary = RunSummary { errors: 0, quit: false };
@@ -1150,7 +1162,7 @@ impl Evaluator {
                 self.inv(),
                 units.inv(text@),
                 !summary.quit,
-                hyp == r_text_pre(*old(self), policy, limit, opts, rs),
+                hyp == r_text_pre(*old(self), policy, limit, eval_limit, opts, rs),
                 goal == run_units(opts, rs, src, split_units(text@)),
                 src == source@,
                 done ==> units.rest(text@).len() == 0,
@@ -1161,7 +1173,7 @@ impl Evaluator {
         {
             let ghost rest0 = units.rest(text@);
             let ghost next = if rest0.len() > 0 { spec_run_unit(opts, cur, src, rest0[0]) } else { cur };
-            match self.run_next_unit_ref(text, &mut units, source, policy, limit, Ghost(opts), Ghost(cur)) {
+            match self.run_next_unit_ref(text, &mut units, source, policy, limit, eval_limit, Ghost(opts), Ghost(cur)) {
                 None => {
                     done = true;
                 },
@@ -1213,17 +1225,17 @@ pub(crate) open spec fn r_source_pre(e: Evaluator, opts: Options, rs: RunState) 
 }
 
 /// What the theorem of `run_text_ref` assumes of the state before a unit.
-pub(crate) open spec fn r_text_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState) -> bool {
-    &&& r_step_pre(e, policy, limit, opts, rs)
+pub(crate) open spec fn r_text_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState) -> bool {
+    &&& r_step_pre(e, policy, limit, eval_limit, opts, rs)
     &&& !rs.quit
     &&& !rs.not_modeled
 }
 
 /// The theorem of `run_text_ref`: unless the specification leaves its model, the state and the
 /// error status are those of `run_units` on the units of the text.
-pub(crate) open spec fn r_text(r: RunSummary, e0: Evaluator, e: Evaluator, policy: ExtensionPolicy, limit: usize, opts: Options, rs: RunState, src: Seq<u8>, text: Seq<u8>) -> bool {
+pub(crate) open spec fn r_text(r: RunSummary, e0: Evaluator, e: Evaluator, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState, src: Seq<u8>, text: Seq<u8>) -> bool {
     let goal = run_units(opts, rs, src, split_units(text));
-    (r_text_pre(e0, policy, limit, opts, rs) && !goal.not_modeled) ==> {
+    (r_text_pre(e0, policy, limit, eval_limit, opts, rs) && !goal.not_modeled) ==> {
         &&& r_top(e, goal.st)
         &&& goal.quit == r.quit
         &&& (goal.errors > 0) == (rs.errors > 0 || r.errors > 0)
@@ -1338,6 +1350,9 @@ proof fn lemma_line_step(a0: UnitAccumulator, a1: UnitAccumulator, line: Seq<u8>
 /// newline before its end, or follows one that does not end with a newline, or if the line count
 /// saturates (`takes_line`; `run_line` ensures that it goes on applying otherwise). A
 /// unit run outside (`record_unmodeled`) is counted, but the theorem no longer applies.
+///
+/// `new` takes the extension policy and the two nesting limits from the evaluator, and every unit
+/// runs with them: a change to the evaluator's settings after `new` does not take effect.
 pub struct InputRun {
     summary: RunSummary,
     units: SourceUnits,
@@ -1352,6 +1367,7 @@ pub struct InputRun {
     finished: bool,
     policy: ExtensionPolicy,
     limit: usize,
+    eval_limit: usize,
     #[allow(dead_code, reason = "a ghost field, read only by the specification")]
     opts: Ghost<SpecOptions>,
     /// The theorem applies: the first evaluator corresponded to the initial state, every input
@@ -1472,7 +1488,7 @@ impl InputRun {
     /// summary to the specification's state `cur` after the units run so far.
     closed spec fn r_cur(self, e: Evaluator) -> bool {
         let cur = self.cur@;
-        &&& r_settings(self.policy, self.limit, self.opts@)
+        &&& r_settings(self.policy, self.limit, self.eval_limit, self.opts@)
         &&& self.limit < usize::MAX - 2
         &&& cur.not_modeled ==> cur.quit
         &&& !cur.not_modeled ==> {
@@ -1496,7 +1512,8 @@ impl InputRun {
         }
     }
 
-    /// A run with no input yet, for the evaluator `e`, which is to run every input.
+    /// A run with no input yet, for the evaluator `e`, which is to run every input, with the
+    /// settings `e` has now.
     pub fn new(e: &Evaluator) -> (r: Self)
         ensures
             r.wf(),
@@ -1528,6 +1545,7 @@ impl InputRun {
             finished: true,
             policy: e.extension_policy,
             limit: e.max_depth,
+            eval_limit: e.max_eval_depth,
             opts: Ghost(opts),
             hyp: Ghost(hyp),
             inputs: Ghost(inputs),
@@ -1682,7 +1700,7 @@ impl InputRun {
         let ghost src = self.source@;
         let ghost x = unit_of(u);
         let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, x) };
-        let o = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, Ghost(opts), Ghost(cur), Ghost(x));
+        let o = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(x));
         let _ = self.summary.record(o);
         self.finished = matches!(o, UnitOutcome::Quit);
         self.cur = Ghost(next);
@@ -1758,7 +1776,7 @@ impl InputRun {
             // its own, where it is too long to be a unit, outside the theorem.
             let ghost no = false;
             self.hyp = Ghost(no);
-            let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, Ghost(opts), Ghost(cur), Ghost(arbitrary()));
+            let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(arbitrary()));
             let _ = self.summary.record(o);
             self.finished = matches!(o, UnitOutcome::Quit);
             return Some(o);
@@ -1940,7 +1958,7 @@ impl InputRun {
         let ghost hyp = self.r_run(e0) && self.hyp@;
         proof { if hyp { self.lemma_with_empty(); } }
         let ghost rest0 = self.units.rest();
-        let r = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, Ghost(opts), Ghost(cur));
+        let r = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur));
         match r {
             None => {
                 self.finished = true;
@@ -1966,7 +1984,7 @@ impl InputRun {
                             lemma_run_units_stop(opts, cur, src, self.units.rest());
                         } else {
                             lemma_run_units_first(opts, cur, src, rest0);
-                            assert(r_step_pre(e0, self.policy, self.limit, opts, cur));
+                            assert(r_step_pre(e0, self.policy, self.limit, self.eval_limit, opts, cur));
                         }
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
                             run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
@@ -2045,7 +2063,10 @@ impl InputRun {
                 let g = run_inputs(opts, start_state(opts), self.inputs@);
                 assert(g == cur);
                 if !g.not_modeled {
-                    assert(r_state(Evaluator { eval_depth: 0, invocation_ibase: None, ..*e }, with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase)));
+                    assert(r_state(
+                        Evaluator { eval_depth: 0, invocation_ibase: None, max_eval_depth: 0, ..*e },
+                        with_max_depth(with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase), 0),
+                    ));
                 }
             }
         }

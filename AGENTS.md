@@ -202,7 +202,10 @@ section of `docs/MATH_ERROR_BOUNDS.md` in sync.
   evaluations, runs input after input and sets the scale, the extension policy and the limits
   between them, `SerialRepl` (`driver/serial.rs`) owns that of the embedded serial REPLs, edits their lines and groups them into units, and diagnostics are written in the format of `docs/COMPATIBILITY.md` §3.2. `run_unit` parses with
   the verified `parse_unit_ref`, and `run_parsed` executes the statements and writes every
-  diagnostic. Every front end (CLI,
+  diagnostic. A unit starts at depth 0 with the evaluation limit its caller passes (the
+  evaluator's own `max_eval_depth`, or the one `InputRun`, `Session` or `SerialRepl` holds),
+  as the specification's `unit_start` takes it from the options, so the theorems need not
+  know that earlier units left the limit unchanged. Every front end (CLI,
   C API, Zephyr, QEMU, ESP32-C3, Wasm) uses this driver, so error recovery is identical on all
   targets. The driver takes bytes; the CLI and the C API pass their input without decoding it.
 - Recursion is bounded: `Evaluator::max_depth` limits the depth of the syntax tree (checked while

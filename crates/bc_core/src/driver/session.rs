@@ -109,8 +109,8 @@ impl Session {
     }
 
     /// The specification's options for the next input: the extension policy and the two
-    /// nesting limits as last set. `run_units` reads only the first two; the evaluation limit in
-    /// effect is the state's `max_depth`, which `new` and `set_limits` set to the same value.
+    /// nesting limits as last set. Every unit of the input starts with the evaluation limit of
+    /// these options (the specification's `unit_start`).
     pub closed spec fn opts_view(self) -> Options {
         Options {
             reject_extensions: self.policy == ExtensionPolicy::Reject,
@@ -187,14 +187,14 @@ impl Session {
         let ghost e0 = self.evaluator;
         proof {
             if self.hyp@ {
-                assert(r_settings(self.policy, self.limit, opts));
-                assert(r_step_pre(e0, self.policy, self.limit, opts, rs));
-                assert(r_text_pre(e0, self.policy, self.limit, opts, rs));
+                assert(r_settings(self.policy, self.limit, self.eval_limit, opts));
+                assert(r_step_pre(e0, self.policy, self.limit, self.eval_limit, opts, rs));
+                assert(r_text_pre(e0, self.policy, self.limit, self.eval_limit, opts, rs));
             }
         }
-        let r = self.evaluator.run_text_ref(text, source.as_slice(), self.policy, self.limit, Ghost(opts), Ghost(rs));
+        let r = self.evaluator.run_text_ref(text, source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs));
         proof {
-            assert(r_text(r, e0, self.evaluator, self.policy, self.limit, opts, rs, source@, text@));
+            assert(r_text(r, e0, self.evaluator, self.policy, self.limit, self.eval_limit, opts, rs, source@, text@));
         }
         let ghost hyp = self.hyp@ && !goal.not_modeled;
         self.hyp = Ghost(hyp);
@@ -284,7 +284,8 @@ impl Session {
 
     /// Sets the nesting limits, from the next input on: `max_depth` for the syntax,
     /// `max_eval_depth` for evaluation. The theorem stops applying if `max_depth` is not below
-    /// `usize::MAX - 2`.
+    /// `usize::MAX - 2`. The state's `max_depth` is set too, but every unit replaces it with the
+    /// limit of `opts_view` when it starts, so only the options matter.
     pub fn set_limits(&mut self, max_depth: usize, max_eval_depth: usize)
         ensures
             old(self).inv() ==> final(self).inv(),

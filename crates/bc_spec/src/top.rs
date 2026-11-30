@@ -21,7 +21,8 @@ pub const NOT_MODELED: u8 = 125;
 exec_spec_verified! {
 
 /// Command-line options that the specification models (`-s` and `-w`), and the nesting limits
-/// of the front end: `Evaluator::max_depth` (parsing) and `Evaluator::max_eval_depth`.
+/// of the front end: `Evaluator::max_depth` (parsing) and `Evaluator::max_eval_depth`, which
+/// every unit takes as the state's `max_depth` when it starts (`unit_start`).
 pub struct Options {
     pub reject_extensions: bool,
     pub warn_extensions: bool,
@@ -111,11 +112,17 @@ pub open spec fn unit_too_long_msg() -> Seq<u8> {
 /// `Evaluator::run_unit`: a unit longer than `BC_UNIT_MAX` fails without being parsed.
 pub open spec fn run_unit(opts: Options, rs: RunState, source: Seq<u8>, u: Unit) -> RunState {
     if u.text.len() > 1000000000 {
-        let st0 = with_call(with_depth(rs.st, 0u64), rs.st.calls, false, rs.st.inv_ibase);
+        let st0 = unit_start(opts, rs.st);
         failed(rs, with_err(st0, bytes_push(bytes_add(bytes_add(st0.err, at_line(source, u.line, 1u64)), unit_too_long_msg()), 10u8)))
     } else {
         run_parsed_unit(opts, rs, source, u)
     }
+}
+
+/// The state in which a unit starts (`Evaluator::run_parsed`): at the top level, outside any
+/// function, with the evaluation limit of the options.
+pub open spec fn unit_start(opts: Options, st: EState) -> EState {
+    with_call(with_max_depth(with_depth(st, 0u64), opts.max_eval_depth), st.calls, false, st.inv_ibase)
 }
 
 /// `Evaluator::run_unit` after the length check.
@@ -126,7 +133,7 @@ pub open spec fn run_parsed_unit(opts: Options, rs: RunState, source: Seq<u8>, u
 
 /// What a unit that starts at line `first` does, given the result `p` of parsing it.
 pub open spec fn run_parse_result(opts: Options, rs: RunState, source: Seq<u8>, first: u64, p: PR) -> RunState {
-    let st0 = with_call(with_depth(rs.st, 0u64), rs.st.calls, false, rs.st.inv_ibase);
+    let st0 = unit_start(opts, rs.st);
     let reject = opts.reject_extensions;
     let st1 = with_err(st0, bytes_add(st0.err, ext_diags(p.st.ext, source, first, reject)));
     if p.err.out_of_fuel {

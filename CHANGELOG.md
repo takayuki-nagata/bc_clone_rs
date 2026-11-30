@@ -111,6 +111,13 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   the verified kernel `verified_c_run_status` (also checked by Kani). `BcStatus` is now defined
   in `bc_core::verified_kernels` and re-exported by `bc_c_api` under the same name, with the
   same values; the behavior is unchanged.
+- The specification now takes the evaluation nesting limit from its options at the start of
+  every unit, as it already did for the syntax limit, and the driver sets the evaluator's limit
+  there too. So the limit that `Session::limits` reports is, by the theorem, the one each unit
+  of the next input uses; before, nothing related the two once an input had run. The value
+  set is always the one the evaluator already had, so the behavior is unchanged. As with the
+  syntax limit already, `InputRun` uses the evaluation limit the evaluator had when `InputRun::new`
+  was called: a later change to `Evaluator::max_eval_depth` no longer takes effect during the run.
 - `bc_clone` runs its inputs through the new `bc_core::InputRun`, which is verified: it starts
   each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
   gives the exit status. Its theorem states that, without `-l`, once the last input has ended,

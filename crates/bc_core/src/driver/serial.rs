@@ -324,7 +324,7 @@ impl SerialRepl {
                 let ghost rs = self.rs@;
                 let ghost x = unit_of(u);
                 let ghost rs2 = spec_run_unit(opts, rs, serial_source(), x);
-                let o = self.evaluator.run_unit_ref(u.0.as_slice(), source.as_slice(), u.1, self.policy, self.limit, Ghost(opts), Ghost(rs), Ghost(x));
+                let o = self.evaluator.run_unit_ref(u.0.as_slice(), source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs), Ghost(x));
                 let ghost e1 = self.evaluator;
                 proof { e1.lemma_views(); }
                 if !self.quit_ends {

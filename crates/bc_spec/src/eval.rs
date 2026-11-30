@@ -193,6 +193,10 @@ pub open spec fn with_depth(st: EState, depth: u64) -> EState {
     EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
 }
 
+pub open spec fn with_max_depth(st: EState, max_depth: u64) -> EState {
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+}
+
 pub open spec fn with_call(st: EState, calls: NameStack, has_inv: bool, inv_ibase: u32) -> EState {
     EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: calls, depth: st.depth, max_depth: st.max_depth, has_inv: has_inv, inv_ibase: inv_ibase }
 }
