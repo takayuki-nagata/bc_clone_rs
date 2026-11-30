@@ -16,9 +16,9 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 320 | 80 | 55 | 0 | 33 | 0 | 0 | 414 | 17 | 0 |
+| `bc_core` | engine | 321 | 80 | 55 | 0 | 33 | 0 | 0 | 414 | 18 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
-| `bc_c_api` | product | 0 | 0 | 0 | 1 | 19 | 4 | 0 | 0 | 0 | 0 |
+| `bc_c_api` | product | 0 | 0 | 0 | 1 | 18 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
@@ -117,7 +117,6 @@ Every production function of the workspace and the examples belongs to one tier;
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
 | `init_heap_if_needed` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | hw |
 | `panic` | `crates/bc_c_api/src/lib.rs` | shim | `scripts/run_c_api_link_tests.sh` | hw |
-| `status_of` | `crates/bc_c_api/src/lib.rs` | Miri | `via bc_eval` | ffi |
 | `write_c_string` | `crates/bc_c_api/src/lib.rs` | Kani | `proof_write_c_string` | ffi |
 
 ### `bc_zephyr`

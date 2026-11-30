@@ -107,6 +107,10 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   the scale, the extension policy or the nesting limits between inputs changes only what it
   sets. Behavior is unchanged; Wasm's `BcSession::eval` no longer calls `clear_quit`, which had
   no effect (`quit` does not set the evaluator's quit request).
+- The C API's status of an evaluation (`BC_STATUS_ERR_EXECUTION` exactly when a unit failed) is
+  the verified kernel `verified_c_run_status` (also checked by Kani). `BcStatus` is now defined
+  in `bc_core::verified_kernels` and re-exported by `bc_c_api` under the same name, with the
+  same values; the behavior is unchanged.
 - `bc_clone` runs its inputs through the new `bc_core::InputRun`, which is verified: it starts
   each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
   gives the exit status. Its theorem states that, without `-l`, once the last input has ended,

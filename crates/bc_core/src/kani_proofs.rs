@@ -389,6 +389,18 @@ fn proof_verified_extension_policy() {
     assert_eq!(verified_extension_policy(code).is_some(), code <= 2);
 }
 
+/// `verified_c_run_status` reports an execution error exactly when some unit failed.
+#[kani::proof]
+fn proof_verified_c_run_status() {
+    let errors: usize = kani::any();
+    let expected = if errors == 0 {
+        BcStatus::Ok
+    } else {
+        BcStatus::ErrExecution
+    };
+    assert_eq!(verified_c_run_status(errors), expected);
+}
+
 /// `verified_m5stamp_stack_within_budget` never overflows and accepts exactly the uses within
 /// the budget, checked in `u128` against a division-free statement.
 #[kani::proof]

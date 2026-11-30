@@ -16,8 +16,10 @@ use alloc::boxed::Box;
 use alloc::ffi::CString;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use bc_core::verified_kernels::{verified_c_ffi_check_buf_capacity, verified_extension_policy};
-use bc_core::{BcWriter, Evaluator, RunSummary, Session};
+use bc_core::verified_kernels::{
+    verified_c_ffi_check_buf_capacity, verified_c_run_status, verified_extension_policy,
+};
+use bc_core::{BcWriter, Evaluator, Session};
 use core::cell::RefCell;
 use core::ffi::{CStr, c_char, c_void};
 use core::fmt::Write;
@@ -80,19 +82,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     }
 }
 
-/// Status codes returned by C-API functions.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BcStatus {
-    /// Operation succeeded.
-    Ok = 0,
-    /// Null pointer provided for required pointer arguments.
-    ErrNullPtr = 1,
-    /// Output buffer is too small to contain the result.
-    ErrBufferTooSmall = 2,
-    /// Evaluation or syntax error occurred.
-    ErrExecution = 3,
-}
+pub use bc_core::verified_kernels::BcStatus;
 
 /// A reference-counted, interior-mutable byte buffer implementing BcWriter.
 #[derive(Clone, Default)]
@@ -178,18 +168,6 @@ unsafe fn write_c_string(bytes: &[u8], out_buf: *mut c_char, buf_size: usize) ->
     }
 }
 
-/// The status of an input that `Session` ran: errors were reported to the session's stderr
-/// writer and evaluation continued with the next input unit (`docs/COMPATIBILITY.md` §3.1).
-/// `BcStatus::ErrExecution` if any unit failed.
-// coverage: miri(via bc_eval); why: ffi
-fn status_of(summary: RunSummary) -> BcStatus {
-    if summary.errors > 0 {
-        BcStatus::ErrExecution
-    } else {
-        BcStatus::Ok
-    }
-}
-
 /// Returns the version line of the build, such as `bc_clone 0.5.0 (a916de2)`, as a static
 /// NUL-terminated string that the caller must not modify or free.
 // coverage: miri(test_bc_version_is_the_version_line); why: ffi
@@ -235,7 +213,7 @@ pub unsafe extern "C" fn bc_eval(
     ));
     session.set_scale(default_scale as usize);
 
-    let status = status_of(session.run(code_bytes));
+    let status = verified_c_run_status(session.run(code_bytes).errors);
     if status != BcStatus::Ok {
         let err_bytes = err_shared.0.borrow();
         // A diagnostic that does not fit is dropped; the buffer then holds an empty string.
@@ -286,7 +264,7 @@ pub unsafe extern "C" fn bc_eval_callback(
     let mut session = Session::new(Evaluator::new(math_enabled, cb_writer_out, cb_writer_err));
     session.set_scale(default_scale as usize);
 
-    status_of(session.run(code_bytes))
+    verified_c_run_status(session.run(code_bytes).errors)
 }
 
 /// Opaque session struct for stateful bc evaluation.
@@ -355,7 +333,7 @@ pub unsafe extern "C" fn bc_session_eval(
     sess.out_shared.0.borrow_mut().clear();
     sess.err_shared.0.borrow_mut().clear();
 
-    let status = status_of(sess.session.eval_line(code_bytes));
+    let status = verified_c_run_status(sess.session.eval_line(code_bytes).errors);
     if status != BcStatus::Ok {
         let err_bytes = sess.err_shared.0.borrow();
         // A diagnostic that does not fit is dropped; the buffer then holds an empty string.
@@ -399,7 +377,7 @@ pub unsafe extern "C" fn bc_session_eval_callback(
     sess.out_shared.0.borrow_mut().clear();
     sess.err_shared.0.borrow_mut().clear();
 
-    let status = status_of(sess.session.eval_line(code_bytes));
+    let status = verified_c_run_status(sess.session.eval_line(code_bytes).errors);
 
     if let (Some(callback), Ok(c_str)) =
         (stdout_cb, CString::new(sess.out_shared.0.borrow().clone()))

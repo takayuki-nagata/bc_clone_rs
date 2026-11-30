@@ -234,7 +234,7 @@ Small pure functions are defined once with `dual_verified!` (defined in the trus
 Examples are the POSIX scale and shift computations for `+ - * / sqrt ^`, digit parsing,
 `ibase`/`obase` clamping, the `WrappedStdout` column step, lexer cursor and lookahead bounds, the
 UTF-8 sequence length of an illegal character, Pratt
-precedence, the C-FFI buffer-capacity check, the number of an extension policy (C API and Wasm), the serial REPLs' character class and line-editing action, the value written to QEMU's test device, the M5Stamp C3's stack budget, the run-once of the `no_std` heaps (`verified_init_once`, a generic function written in `verus!`), the Zephyr console's input, the step of the stack-painting loops, the allocation counters of the measurement allocator, the CLI argument
+precedence, the C-FFI buffer-capacity check, the C API's status of a run, the number of an extension policy (C API and Wasm), the serial REPLs' character class and line-editing action, the value written to QEMU's test device, the M5Stamp C3's stack budget, the run-once of the `no_std` heaps (`verified_init_once`, a generic function written in `verus!`), the Zephyr console's input, the step of the stack-painting loops, the allocation counters of the measurement allocator, the CLI argument
 class, the length of an option letter and the exit status, and the REPL block-completeness scanner.
 
 A kernel with a loop cannot go through `dual_verified!`, whose normal expansion keeps the body

@@ -43,11 +43,30 @@ pub enum ZephyrInput {
     Byte(u8),
 }
 
+/// Status codes returned by the C API's functions (`bc_c_api`, `include/bc_core.h`); a run's
+/// status is `verified_c_run_status`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BcStatus {
+    /// Operation succeeded.
+    Ok = 0,
+    /// Null pointer provided for required pointer arguments.
+    ErrNullPtr = 1,
+    /// Output buffer is too small to contain the result.
+    ErrBufferTooSmall = 2,
+    /// Evaluation or syntax error occurred.
+    ErrExecution = 3,
+}
+
 verus! {
 
 #[cfg(verus_keep_ghost)]
 #[verifier::external_type_specification]
 pub struct ExZephyrInput(ZephyrInput);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+pub struct ExBcStatus(BcStatus);
 
 } // verus!
 
@@ -564,6 +583,23 @@ dual_verified! {
         ]
     {
         output_len < buf_size
+    }
+
+    /// Verified status of an input that the C API's `Session` ran (`crates/bc_c_api`): errors
+    /// were reported to the session's diagnostic writer and evaluation continued with the next
+    /// unit (`docs/COMPATIBILITY.md` §3.1), so the status is `ErrExecution` exactly when some
+    /// unit failed.
+    pub fn verified_c_run_status(errors: usize) -> (res: BcStatus)
+        ensures [
+            errors == 0 ==> res == BcStatus::Ok,
+            errors > 0 ==> res == BcStatus::ErrExecution,
+        ]
+    {
+        if errors > 0 {
+            BcStatus::ErrExecution
+        } else {
+            BcStatus::Ok
+        }
     }
 
     /// Verified character classification for the Zephyr RTOS interactive serial REPL
