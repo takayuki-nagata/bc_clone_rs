@@ -20,8 +20,8 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   does outside its REPL. The `ctrlc` dependency is removed.
 - **Output that cannot be written makes the status 1.** A failed write to standard output
   (`>/dev/full`) was ignored, with status 0. `bc_clone` now stops at the
-  print that failed, even in a unit that never ends (`while (1) 1`), executes and writes
-  nothing further, reports `bc: cannot write standard output: <reason>` once, and exits with
+  print that failed, even in a unit that never ends (`while (1) 1`), executes nothing
+  further and writes nothing beyond that print, reports `bc: cannot write standard output: <reason>` once, and exits with
   status 1; so does `-v` when its line cannot be written. On Unix, SIGPIPE has its default action again, so `bc_clone f | head -1` ends when
   `head` does; it used to run on, ignoring the closed pipe, until its input ended (forever for
   `while (1) 1`). A closed standard output (`>&-`) is still not detected

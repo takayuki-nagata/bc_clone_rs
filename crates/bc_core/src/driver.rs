@@ -2186,8 +2186,8 @@ impl InputRun {
     /// succeeded, 1 otherwise. Once the last input has ended or the run has stopped, under the
     /// theorem, `e`'s output (the prints that succeeded), its diagnostics and this status are
     /// those of the specification's `run`; and once it has stopped, they are the same whatever
-    /// inputs would have followed. To be called once, at the end.
-    pub fn finish(&self, e: &mut Evaluator, reason: &[u8]) -> (res: i32)
+    /// inputs would have followed. It ends the run, so it is called once.
+    pub fn finish(self, e: &mut Evaluator, reason: &[u8]) -> (res: i32)
         ensures
             old(e).inv() ==> final(e).inv(),
             res == 0 <==> (self.summary_view().errors == 0 && !self.summary_view().write_failed),
@@ -2647,7 +2647,7 @@ mod tests {
         let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
         ev.configure(DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH, ExtensionPolicy::Allow);
         let mut run = InputRun::new(&ev);
-        assert_eq!(run.finish(&mut ev, b""), 0);
+        assert_eq!(run.summary(), RunSummary::default());
         assert_eq!(run.run_next_unit(&mut ev), None);
         let mut outcomes = Vec::new();
         for (k, &text) in inputs.iter().enumerate() {
@@ -2692,7 +2692,7 @@ mod tests {
         // The exit status counts units run outside, and `quit` ends the input.
         let mut run = InputRun::new(&ev);
         run.record_unmodeled(UnitOutcome::Completed);
-        assert_eq!(run.finish(&mut ev, b""), 0);
+        assert_eq!(run.summary(), RunSummary::default());
         run.record_unmodeled(UnitOutcome::Failed);
         assert_eq!(
             run.summary(),
@@ -2761,10 +2761,11 @@ mod tests {
             }
             assert_eq!(run.run_next_unit(&mut ev), None);
         }
+        let summary = run.summary();
         let status = run.finish(&mut ev, b"");
         let out = out.0.borrow().clone();
         let err = err.0.borrow().clone();
-        (outcomes, out, err, run.summary(), status)
+        (outcomes, out, err, summary, status)
     }
 
     #[test]

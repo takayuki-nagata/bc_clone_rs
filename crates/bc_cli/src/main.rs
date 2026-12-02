@@ -1453,9 +1453,9 @@ mod tests {
         }
     }
 
-    /// Output that cannot be written stops processing after the unit that wrote it: the
-    /// failure is reported once and the status is 1, whether the write or only the flush at
-    /// the end of the unit fails, in a file, in piped standard input and in the REPL.
+    /// Output that cannot be written stops processing at the print that failed: the failure is
+    /// reported once and the status is 1, whether the write or its flush fails, in a file, in
+    /// piped standard input and in the REPL.
     #[test]
     fn test_output_that_cannot_be_written_stops_at_once() {
         let _guard = TEST_MUTEX.lock().unwrap();

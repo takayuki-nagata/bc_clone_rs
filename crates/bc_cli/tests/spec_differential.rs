@@ -177,10 +177,21 @@ fn compare_full_output(input: &[u8], capacity: usize, whole: &[u8], spec: &SpecR
         .stdin(Stdio::piped())
         .stdout(std::fs::File::create(&path).unwrap())
         .stderr(Stdio::piped());
-    let limit = libc::rlimit {
-        rlim_cur: libc::rlim_t::try_from(capacity).unwrap(),
-        rlim_max: libc::RLIM_INFINITY,
+    // Only the soft limit changes: an unprivileged process cannot raise the hard one.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
+    // SAFETY: `limit` is a valid `rlimit` to write to.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) },
+        0
+    );
+    limit.rlim_cur = libc::rlim_t::try_from(capacity).unwrap();
+    assert!(
+        limit.rlim_cur <= limit.rlim_max,
+        "RLIMIT_FSIZE is below {capacity}"
+    );
     // SAFETY: `signal` and `setrlimit` are async-signal-safe.
     unsafe {
         command.pre_exec(move || {
@@ -385,7 +396,8 @@ proptest! {
     #[cfg(target_os = "linux")]
     #[test]
     fn prop_full_output_matches_spec(prog in spec_program(), capacity in 0..30usize) {
-        check_full_output(prog.as_bytes(), capacity..capacity + 1);
+        // Only a case in which a print fails counts.
+        prop_assume!(oracle().is_none() || check_full_output(prog.as_bytes(), capacity..capacity + 1) > 0);
     }
 
     #[test]

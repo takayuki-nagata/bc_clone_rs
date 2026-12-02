@@ -149,11 +149,12 @@ process may abort, as GNU `bc` does.
   (`bc: invalid option -- 'é'`).
 - **Output that cannot be written**: when a write to standard output fails (a full disk,
   `>/dev/full`), `bc_clone` stops at once: it executes nothing after the print that failed, in
-  its input unit (even one that never ends, `while (1) 1`) or after it, and writes nothing more to
-  standard output, even if the device recovers. It writes
+  its input unit (even one that never ends, `while (1) 1`) or after it, and writes nothing beyond
+  that print to standard output, even if the device recovers. It writes
   `bc: cannot write standard output: <reason>` once, and exits with status 1 (so does
   `-v` when its line cannot be written). The device may have taken a part of the print that
-  failed. A *closed* standard output
+  failed, and, if it recovers, the standard library may still write the rest of that print
+  when the process exits. A *closed* standard output
   (`>&-`) is not detected: Rust's standard library treats it as `/dev/null`. A failure to write
   a diagnostic is not reported.
 - **Signals**: `bc_clone` installs no handler for SIGINT, so it keeps the disposition it
@@ -299,7 +300,7 @@ multi-letter identifiers.
 | Maximum `ibase`, digits | 36; digits `G`–`Z` are accepted | 16 (POSIX); only `0-9A-F` are digits, so `1G` is a syntax error |
 | `BC_SCALE_MAX` | 2 147 483 647 | 1 000 000 000 |
 | Exit status after errors | 0 | 1 (§3.1) |
-| Output that cannot be written (`>/dev/full`) | Ignored, status 0 | Processing stops after the unit, a diagnostic, status 1 (§3.1) |
+| Output that cannot be written (`>/dev/full`) | Ignored, status 0 | Processing stops at the print that failed, a diagnostic, status 1 (§3.1) |
 | Ctrl-C in the REPL | Prints `(interrupt) Exiting bc.` and exits with status 0 (outside the REPL, GNU too ends by the signal) | Ends by the signal, without a message (SIGINT's default action, §3.1) |
 | `sqrt` of an exact value | `sqrt(1.000)` prints `1` | `1.0000` at `scale=4`, as POSIX's scale rule requires |
 | `return ()` | Syntax error | Returns 0, as POSIX's grammar allows |
