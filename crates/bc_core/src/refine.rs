@@ -348,7 +348,8 @@ pub open spec fn r_err(e: BcError, x: RErr) -> bool {
         BcError::Runtime { kind, func } => x.msg == runtime_msg(kind) && match func {
             Some(f) => x.has_func && x.func == text_view(f),
             None => !x.has_func,
-        },
+        } && !x.out_failed,
+        BcError::OutputFailed => x.out_failed,
         _ => false,
     }
 }

@@ -47,7 +47,9 @@
 //! The serial REPL of the embedded targets is specified in `serial` with `spec fn`s only: the
 //! oracle does not run it. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
 //! the release build of `bc_clone`) and `BC_SPEC_MAX_EVAL_DEPTH` sets `max_eval_depth` (default
-//! 2000000, as `bc_clone`).
+//! 2000000, as `bc_clone`). `BC_SPEC_OUT_WRITES` is the number of prints that standard output
+//! takes before it fails (it never does by default), with the reason `BC_SPEC_OUT_REASON`; the
+//! oracle itself writes the output of the prints that succeed.
 
 // Imports used only by `spec fn`s and proofs are unused once `verus!` erases them.
 #![cfg_attr(not(verus_keep_ghost), allow(unused_imports))]

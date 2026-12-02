@@ -148,10 +148,12 @@ process may abort, as GNU `bc` does.
   that raw byte (as GNU's `getopt` does), and a well-formed non-ASCII letter as itself
   (`bc: invalid option -- 'é'`).
 - **Output that cannot be written**: when a write to standard output fails (a full disk,
-  `>/dev/full`), `bc_clone` finishes the input unit that wrote it, processes nothing further,
-  writes `bc: cannot write standard output: <reason>` once, and exits with status 1 (so does
-  `-v` when its line cannot be written). A unit
-  that never ends (`while (1) 1`) is not stopped by a failing write. A *closed* standard output
+  `>/dev/full`), `bc_clone` stops at once: it executes nothing after the print that failed, in
+  its input unit (even one that never ends, `while (1) 1`) or after it, and writes nothing more to
+  standard output, even if the device recovers. It writes
+  `bc: cannot write standard output: <reason>` once, and exits with status 1 (so does
+  `-v` when its line cannot be written). The device may have taken a part of the print that
+  failed. A *closed* standard output
   (`>&-`) is not detected: Rust's standard library treats it as `/dev/null`. A failure to write
   a diagnostic is not reported.
 - **Signals**: `bc_clone` installs no handler for SIGINT, so it keeps the disposition it

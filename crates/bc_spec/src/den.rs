@@ -295,7 +295,7 @@ pub open spec fn apply(k: K, x: ER) -> ER {
         K::List(nodes, rest) => if !x.ok { x } else if x.st.brk || x.st.ret { x } else { bs_list(nodes, rest, x.st) },
         K::ExprStmt(nodes, e) => if !x.ok { x }
             else if is_asg(nodes, e) { er_ok(x.st, zero_num()) }
-            else { er_ok(print(x.st, format_num_nl(x)), zero_num()) },
+            else { print(x.st, format_num_nl(x)) },
         K::Return => if !x.ok { x } else { er_ok(with_flags(x.st, x.st.brk, true, x.val), zero_num()) },
         K::IfCond(nodes, b) => if !x.ok { x }
             else if is_zero_mag(x.val.mag) { er_ok(x.st, zero_num()) }

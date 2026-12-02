@@ -55,6 +55,8 @@ pub enum BcError {
     /// A lexical or syntax error. `line` is 1-based within the parsed text; `message` is the
     /// user-facing text.
     Syntax { line: usize, message: String },
+    /// A print failed: standard output cannot be written. The unit and the run end there.
+    OutputFailed,
     /// A runtime error raised inside function `func` (`None` at top level).
     Runtime {
         kind: RuntimeError,
@@ -112,6 +114,10 @@ mod tests {
                 .in_function(&"g".to_string())
                 .to_string(),
             "Runtime error (func=f): Parameter type mismatch parameter a."
+        );
+        assert_eq!(
+            BcError::OutputFailed.to_string(),
+            "cannot write standard output"
         );
         assert_eq!(BcError::Quit.in_function(&"f".to_string()), BcError::Quit);
     }

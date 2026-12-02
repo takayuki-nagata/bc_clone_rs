@@ -538,12 +538,14 @@ impl Evaluator {
             Err(err) => { return Err(err); },
         };
         let assignment = Self::is_assignment_ref(code, e, Ghost(nodes));
+        let mut r = Ok(());
         if !assignment {
             let mut text = v.format_bytes(self.obase);
             text.push(10);
             proof { bc_spec::output::lemma_write_wrapped_append(out_log(&self.stdout_writer), out_col(&self.stdout_writer), text@); }
-            self.stdout_writer.write_bytes(&text);
-            self.stdout_writer.flush_out();
+            if !self.stdout_writer.print_bytes(&text) {
+                r = Err(BcError::OutputFailed);
+            }
         }
         proof {
             if hyp && !assignment {
@@ -552,7 +554,7 @@ impl Evaluator {
                 lemma_format_num(x.val, x.st.obase);
             }
         }
-        Ok(())
+        r
     }
 
     /// `return (e)`.

@@ -16,15 +16,15 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 321 | 80 | 55 | 0 | 33 | 0 | 0 | 414 | 18 | 0 |
-| `bc_clone` | product | 0 | 0 | 0 | 0 | 16 | 3 | 0 | 0 | 0 | 0 |
+| `bc_core` | engine | 323 | 80 | 55 | 0 | 34 | 0 | 0 | 420 | 18 | 0 |
+| `bc_clone` | product | 0 | 0 | 0 | 0 | 15 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 18 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
 | `bc_qemu_riscv32` | product | 0 | 0 | 0 | 0 | 26 | 14 | 0 | 0 | 0 | 0 |
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 8 | 5 | 0 | 0 | 0 | 0 |
 | `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 270 | 0 | 0 |
+| `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 271 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
 ## Functions outside Verus
@@ -54,6 +54,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `eval::trusted_io::ErrWriter::write_fmt` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | fmt |
 | `eval::trusted_io::ErrWriter::write_raw` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
 | `eval::trusted_io::ErrWriter::write_str` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | fmt |
+| `eval::trusted_io::WrappedStdout::check` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `a_failed_print_is_the_last` | dyn |
 | `eval::trusted_io::WrappedStdout::flush` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
 | `eval::trusted_io::WrappedStdout::new` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `stream_wrappers_pass_exactly_their_bytes` | dyn |
 | `eval::trusted_io::WrappedStdout::write_str` | `crates/bc_core/src/eval/trusted_io.rs` | Miri | `front_end_methods_reach_the_writer` | dyn |
@@ -76,15 +77,14 @@ Every production function of the workspace and the examples belongs to one tier;
 | `IoWriter::new` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io |
 | `IoWriter::write_bytes` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io, trait |
 | `IoWriter::write_str` | `crates/bc_cli/src/main.rs` | Miri | `test_io_writer_write_and_flush` | io, trait |
-| `WriteStatus::failed` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io |
-| `WriteStatus::message` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io, fmt |
-| `WriteStatus::record` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_after_its_unit` | io |
+| `WriteStatus::message` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_at_once` | io, fmt |
+| `WriteStatus::record` | `crates/bc_cli/src/main.rs` | Miri | `test_output_that_cannot_be_written_stops_at_once` | io |
 | `create_evaluator` | `crates/bc_cli/src/main.rs` | Miri | `test_run_repl_interactive` | dyn, io |
 | `install_panic_hook` | `crates/bc_cli/src/main.rs` | Miri | `test_internal_panic_is_reported_and_counted` | dyn |
 | `main` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io, signal |
 | `panic_message` | `crates/bc_cli/src/main.rs` | Miri | `test_internal_panic_is_reported_and_counted` | dyn |
 | `run_app` | `crates/bc_cli/src/main.rs` | Miri | `test_run_app`, `test_option_syntax_follows_xbd_12_2`, `test_arguments_that_are_not_utf8` | string, io, fmt |
-| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_interactive_loop_continues_the_run`, `test_output_that_cannot_be_written_stops_after_its_unit`, `test_internal_panic_in_the_repl_skips_only_its_own_unit` | io |
+| `run_interactive_loop` | `crates/bc_cli/src/main.rs` | Miri | `test_run_interactive_loop_continues_the_run`, `test_output_that_cannot_be_written_stops_at_once`, `test_internal_panic_in_the_repl_skips_only_its_own_unit` | io |
 | `run_non_interactive_block` | `crates/bc_cli/src/main.rs` | Miri | `test_non_interactive_block_errors`, `test_internal_panic_skips_only_its_own_unit` | dyn, io |
 | `run_on_stdio` | `crates/bc_cli/src/main.rs` | shim | `crates/bc_cli/tests/integration_tests.rs` | io |
 | `run_unit_guarded` | `crates/bc_cli/src/main.rs` | Miri | `via run_non_interactive_block` | dyn, fmt |
@@ -249,10 +249,10 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_core` | `eval::trusted_io::ErrWriter::flush_err` | `crates/bc_core/src/eval/trusted_io.rs` | `external_body` with a contract | `stream_wrappers_pass_exactly_their_bytes` |
 | `bc_core` | `eval::trusted_io::ErrWriter::write_bytes` | `crates/bc_core/src/eval/trusted_io.rs` | `external_body` with a contract | `stream_wrappers_pass_exactly_their_bytes` |
 | `bc_core` | `eval::trusted_io::WrappedStdout` | `crates/bc_core/src/eval/trusted_io.rs` | opaque type |  |
-| `bc_core` | `eval::trusted_io::WrappedStdout::flush_out` | `crates/bc_core/src/eval/trusted_io.rs` | `external_body` with a contract | `stream_wrappers_pass_exactly_their_bytes` |
-| `bc_core` | `eval::trusted_io::WrappedStdout::write_bytes` | `crates/bc_core/src/eval/trusted_io.rs` | `external_body` with a contract | `stream_wrappers_pass_exactly_their_bytes` |
+| `bc_core` | `eval::trusted_io::WrappedStdout::print_bytes` | `crates/bc_core/src/eval/trusted_io.rs` | `external_body` with a contract | `stream_wrappers_pass_exactly_their_bytes` |
 | `bc_core` | `eval::trusted_io::err_log` | `crates/bc_core/src/eval/trusted_io.rs` | uninterpreted spec |  |
 | `bc_core` | `eval::trusted_io::out_col` | `crates/bc_core/src/eval/trusted_io.rs` | uninterpreted spec |  |
+| `bc_core` | `eval::trusted_io::out_left` | `crates/bc_core/src/eval/trusted_io.rs` | uninterpreted spec |  |
 | `bc_core` | `eval::trusted_io::out_log` | `crates/bc_core/src/eval/trusted_io.rs` | uninterpreted spec |  |
 | `bc_core` | `parser::trusted::ascii_string` | `crates/bc_core/src/parser/trusted.rs` | `external_body` with a contract | `parser::trusted::tests::wrappers_keep_their_contracts` |
 | `bc_core` | `parser::trusted::copy_bytes` | `crates/bc_core/src/parser/trusted.rs` | `external_body` with a contract | `parser::trusted::tests::wrappers_keep_their_contracts` |

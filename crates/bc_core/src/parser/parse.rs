@@ -202,7 +202,7 @@ spec fn r_perr(e: BcError, ext: Seq<(usize, String)>, p: PR) -> bool {
         BcError::Quit => p.err.quit,
         BcError::Syntax { line, message } => !p.err.quit && !p.err.out_of_fuel && p.err.line == line as u64
             && p.err.msg == text_view(message),
-        BcError::Runtime { .. } => false,
+        BcError::Runtime { .. } | BcError::OutputFailed => false,
     }
 }
 

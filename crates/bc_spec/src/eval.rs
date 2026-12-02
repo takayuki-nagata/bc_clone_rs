@@ -72,11 +72,18 @@ pub struct EState {
     /// `invocation_ibase`: `Some(inv_ibase)` inside a function.
     pub has_inv: bool,
     pub inv_ibase: u32,
+    /// Whether the device of standard output fails after `left` more prints; otherwise it never
+    /// fails. Once it has failed, it stays so. (Two scalars: with an `Option` here the proofs of
+    /// `bc_core` about whole states take some 50 times as long.)
+    pub limited: bool,
+    pub left: u64,
 }
 
-/// A runtime error: its message, and the function it is attributed to (`(main)` if none).
+/// What ended an evaluation: a runtime error (its message, and the function it is attributed to,
+/// `(main)` if none), a print that the device refused (`out_failed`), or the lack of fuel.
 pub struct RErr {
     pub out_of_fuel: bool,
+    pub out_failed: bool,
     pub msg: Seq<u8>,
     pub has_func: bool,
     pub func: Seq<u8>,
@@ -146,7 +153,7 @@ pub open spec fn num_u64(x: u64) -> Num {
 }
 
 pub open spec fn no_rerr() -> RErr {
-    RErr { out_of_fuel: false, msg: seq![], has_func: false, func: seq![] }
+    RErr { out_of_fuel: false, out_failed: false, msg: seq![], has_func: false, func: seq![] }
 }
 
 pub open spec fn er_ok(st: EState, val: Num) -> ER {
@@ -154,57 +161,81 @@ pub open spec fn er_ok(st: EState, val: Num) -> ER {
 }
 
 pub open spec fn er_err(st: EState, msg: Seq<u8>) -> ER {
-    ER { ok: false, err: RErr { out_of_fuel: false, msg: msg, has_func: false, func: seq![] }, st: st, val: zero_num() }
+    ER { ok: false, err: RErr { out_of_fuel: false, out_failed: false, msg: msg, has_func: false, func: seq![] }, st: st, val: zero_num() }
 }
 
 pub open spec fn er_fuel(st: EState) -> ER {
-    ER { ok: false, err: RErr { out_of_fuel: true, msg: seq![], has_func: false, func: seq![] }, st: st, val: zero_num() }
+    ER { ok: false, err: RErr { out_of_fuel: true, out_failed: false, msg: seq![], has_func: false, func: seq![] }, st: st, val: zero_num() }
+}
+
+/// A print that the device refused: the unit ends here, and so does the run.
+pub open spec fn er_out(st: EState) -> ER {
+    ER { ok: false, err: RErr { out_of_fuel: false, out_failed: true, msg: seq![], has_func: false, func: seq![] }, st: st, val: zero_num() }
 }
 
 pub open spec fn with_vars(st: EState, vars: Seq<VarBind>) -> EState {
-    EState { vars: vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_arrays(st: EState, arrays: Seq<ArrBind>) -> EState {
-    EState { vars: st.vars, arrays: arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_funcs(st: EState, funcs: Seq<Func>) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_regs(st: EState, scale: u32, ibase: u32, obase: u32) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: scale, ibase: ibase, obase: obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: scale, ibase: ibase, obase: obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_out(st: EState, out: Bytes, col: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: out, err: st.err, col: col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: out, err: st.err, col: col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_err(st: EState, err: Bytes) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_flags(st: EState, brk: bool, ret: bool, ret_val: Num) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: brk, ret: ret, ret_val: ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: brk, ret: ret, ret_val: ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_depth(st: EState, depth: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_max_depth(st: EState, max_depth: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
 }
 
 pub open spec fn with_call(st: EState, calls: NameStack, has_inv: bool, inv_ibase: u32) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: calls, depth: st.depth, max_depth: st.max_depth, has_inv: has_inv, inv_ibase: inv_ibase }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: calls, depth: st.depth, max_depth: st.max_depth, has_inv: has_inv, inv_ibase: inv_ibase, limited: st.limited, left: st.left }
 }
 
-/// Writes to standard output through the wrapping writer.
-pub open spec fn print(st: EState, s: Seq<u8>) -> EState {
+/// `st` with the device taking `left` more prints, if it is limited.
+pub open spec fn with_left(st: EState, left: u64) -> EState {
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: left }
+}
+
+/// How many more prints the device takes before it fails; `None` if it never fails.
+pub open spec fn left_of(st: EState) -> Option<u64> {
+    if st.limited { Some(st.left) } else { None }
+}
+
+/// The state after a print of `s` that the device takes, through the wrapping writer.
+pub open spec fn printed(st: EState, s: Seq<u8>) -> EState {
     let w = write_wrapped(seq![], st.col, s);
     with_out(st, bytes_add(st.out, w.0), w.1)
+}
+
+/// Writes `s` to standard output. A print that the device refuses ends the unit; `out` is the
+/// output of the prints that succeeded, so it is unchanged (the device may still have taken a
+/// part of the refused text).
+pub open spec fn print(st: EState, s: Seq<u8>) -> ER {
+    if !st.limited { er_ok(printed(st, s), zero_num()) }
+    else if st.left == 0 { er_out(st) }
+    else { er_ok(with_left(printed(st, s), (st.left - 1) as u64), zero_num()) }
 }
 
 /// `Runtime warning (func=<f>): <msg>` on standard error.
@@ -778,7 +809,7 @@ pub open spec fn leave_call(st: EState, f: Func, s: Saved) -> EState {
 
 /// Attributes an error to function `name` unless an inner call already claimed it.
 pub open spec fn in_function(e: RErr, name: Seq<u8>) -> RErr {
-    if e.has_func { e } else { RErr { out_of_fuel: e.out_of_fuel, msg: e.msg, has_func: true, func: name } }
+    if e.has_func { e } else { RErr { out_of_fuel: e.out_of_fuel, out_failed: e.out_failed, msg: e.msg, has_func: true, func: name } }
 }
 
 /// A call of a user function (`-l` is not modeled, so other names are undefined).
@@ -874,7 +905,7 @@ pub open spec fn exec_node(nodes: Seq<Node>, n: usize, st: EState, fuel: u64) ->
         match nodes[n as int] {
             Node::Block(list) => exec_list(nodes, list, st, f),
             Node::ExprStmt(e) => exec_expr_stmt(nodes, e, st, f),
-            Node::Str(s) => er_ok(print(st, s), zero_num()),
+            Node::Str(s) => print(st, s),
             Node::Break => er_ok(with_flags(st, true, st.ret, st.ret_val), zero_num()),
             Node::Return(has_value, e) => exec_return(nodes, has_value, e, st, f),
             Node::If(c, b) => exec_if(nodes, c, b, st, f),
@@ -949,7 +980,7 @@ pub open spec fn exec_expr_stmt(nodes: Seq<Node>, e: usize, st: EState, fuel: u6
         let x = ev(nodes, e, st, (fuel - 1) as u64);
         if !x.ok { x }
         else if is_assignment(nodes, e, fuel) { er_ok(x.st, zero_num()) }
-        else { er_ok(print(x.st, format_num(x.val, x.st.obase).push(10u8)), zero_num()) }
+        else { print(x.st, format_num(x.val, x.st.obase).push(10u8)) }
     }
 }
 

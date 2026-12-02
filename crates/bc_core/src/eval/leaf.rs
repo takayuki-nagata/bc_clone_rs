@@ -51,14 +51,13 @@ impl Evaluator {
         match &code.nodes[n] {
             PNode::Str(t) => {
                 proof { bc_spec::output::lemma_write_wrapped_append(out_log(&self.stdout_writer), out_col(&self.stdout_writer), t@); }
-                self.stdout_writer.write_bytes(t.as_slice());
-                self.stdout_writer.flush_out();
+                let r = if self.stdout_writer.print_bytes(t.as_slice()) { Ok(()) } else { Err(BcError::OutputFailed) };
                 proof {
                     if hyp {
-                        assert forall|f: u64| done(#[trigger] exec_node(nodes, n, st, f)) implies r_unit(Ok(()), *self, exec_node(nodes, n, st, f), d) by {}
+                        assert forall|f: u64| done(#[trigger] exec_node(nodes, n, st, f)) implies r_unit(r, *self, exec_node(nodes, n, st, f), d) by {}
                     }
                 }
-                Ok(())
+                r
             },
             PNode::Break => {
                 self.break_flag = true;

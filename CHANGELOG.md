@@ -19,7 +19,8 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   for `bc`: the process ends by SIGINT without a message (a shell reports 130), as GNU `bc`
   does outside its REPL. The `ctrlc` dependency is removed.
 - **Output that cannot be written makes the status 1.** A failed write to standard output
-  (`>/dev/full`) was ignored, with status 0. `bc_clone` now finishes the unit, processes
+  (`>/dev/full`) was ignored, with status 0. `bc_clone` now stops at the
+  print that failed, even in a unit that never ends (`while (1) 1`), executes and writes
   nothing further, reports `bc: cannot write standard output: <reason>` once, and exits with
   status 1; so does `-v` when its line cannot be written. On Unix, SIGPIPE has its default action again, so `bc_clone f | head -1` ends when
   `head` does; it used to run on, ignoring the closed pipe, until its input ended (forever for
@@ -107,6 +108,20 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   the scale, the extension policy or the nesting limits between inputs changes only what it
   sets. Behavior is unchanged; Wasm's `BcSession::eval` no longer calls `clear_quit`, which had
   no effect (`quit` does not set the evaluator's quit request).
+- A failing write to standard output is part of the specification and of the theorems. The
+  specification's `run` takes the device as an argument: how many prints it takes before one
+  fails, and the reason it gives. A print that fails ends its unit and the run, through the
+  same steps as a runtime error, and `InputRun::finish` writes the diagnostic and returns the
+  status; output (of the prints that succeeded), diagnostics and status are the specification's
+  without the former exception for a failed write. `WrappedStdout` gives its writer nothing more
+  after a failure. The number of prints is an assumption about the device (`out_left` in
+  `eval/trusted_io.rs`), and what the device did with the failed print is not described.
+  For users of `bc_core`: `BcError::OutputFailed`, `UnitOutcome::OutputFailed` and
+  `RunSummary::write_failed` are new, so exhaustive matches and literals must add them;
+  such a unit counts in `RunSummary::errors`. `InputRun::exit_status` is replaced by
+  `finish`, and `InputRun::is_stopped` is new. An evaluator whose writer failed stays failed.
+  The executable specification's `BC_SPEC_OUT_WRITES` sets the device, and the differential
+  tests run programs on a file that takes a limited number of bytes.
 - The C API's status of an evaluation (`BC_STATUS_ERR_EXECUTION` exactly when a unit failed) is
   the verified kernel `verified_c_run_status` (also checked by Kani). `BcStatus` is now defined
   in `bc_core::verified_kernels` and re-exported by `bc_c_api` under the same name, with the
@@ -122,7 +137,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
   gives the exit status. Its theorem states that, without `-l`, once the last input has ended,
   the output, the diagnostics and the exit status are those of the specification's `run` on the
-  inputs (unless that leaves its model or a write to standard output failed), if the evaluator
+  inputs (unless that leaves its model), if the evaluator
   began in the initial state and nothing else touched it (the new verified `Evaluator::configure` keeps it for
   `bc_clone`'s settings). `bc_clone`'s own loops now only read the files and call these steps
   under `catch_unwind`. This replaces the composition
@@ -355,7 +370,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
 
 ### API changes (`bc_core`)
 - New `InputRun` (`new`, `start_input`, `start_line_input`, `run_line`, `run_next_unit`,
-  `record_unmodeled`, `is_quit`, `summary`, `exit_status`) runs a front end's inputs in order,
+  `record_unmodeled`, `is_stopped`, `is_quit`, `summary`, `finish`) runs a front end's inputs in order,
   each given as a whole text or line by line, and `Evaluator::configure` sets the nesting limits, the extension policy and the initial
   `scale` as `bc_clone` does.
 - The name of an input (`source` of `Evaluator::run_unit`, `run_source` and `run_next_unit`,

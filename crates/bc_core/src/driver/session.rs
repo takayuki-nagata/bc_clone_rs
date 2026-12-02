@@ -40,7 +40,7 @@ pub open spec fn stdin_name() -> Seq<u8> {
 
 /// The state before an input of a session: the evaluator `st`, no failure yet, no `quit`.
 pub open spec fn session_start(st: EState) -> RunState {
-    RunState { st: st, errors: 0u64, quit: false, not_modeled: false }
+    RunState { st: st, errors: 0u64, quit: false, write_failed: false, not_modeled: false }
 }
 
 /// `text`, ending in a newline: a newline is added unless it ends in one.
@@ -67,7 +67,8 @@ fn with_final_newline(code: &[u8]) -> (r: Vec<u8>)
 
 /// One evaluator running input after input: the C API's and Wasm's sessions, and their one-shot
 /// evaluations. Every input is run as standard input (`(standard_in)`, line numbers from 1),
-/// until its end or `quit`; `quit` ends only that input.
+/// until its end, `quit` or a failed write; `quit` ends only that input. After a failed write
+/// the device stays failed: every later input ends at its first print, as a failed unit.
 ///
 /// Its theorem is the `ensures` of each method. If the evaluator it was made from was the
 /// specification's initial state (`hyp_view`, `Evaluator::new`), the session stays in a state of
@@ -147,12 +148,12 @@ impl Session {
                 max_depth: e.settings_view().1 as u64,
                 max_eval_depth: e.settings_view().2 as u64,
             }),
-            r.hyp_view() ==> r.state_view() == initial(e.settings_view().2 as u64),
+            r.hyp_view() ==> r.state_view() == initial(e.settings_view().2 as u64, e.left_view()),
             r.hyp_view() ==> r.out_view() == r.state_view().out.s && r.err_view() == r.state_view().err.s,
     {
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
-        let ghost st = initial(e.max_eval_depth as u64);
+        let ghost st = initial(e.max_eval_depth as u64, e.left_view());
         let policy = e.extension_policy;
         let limit = e.max_depth;
         let eval_limit = e.max_eval_depth;
@@ -175,7 +176,8 @@ impl Session {
                 &&& final(self).state_view() == g.st
                 &&& final(self).out_view() == g.st.out.s
                 &&& final(self).err_view() == g.st.err.s
-                &&& r.quit == g.quit
+                &&& r.stopped() == g.quit
+                &&& r.write_failed == g.write_failed
                 &&& (r.errors > 0) == (g.errors > 0)
             },
     {
@@ -219,7 +221,8 @@ impl Session {
                 &&& final(self).state_view() == g.st
                 &&& final(self).out_view() == g.st.out.s
                 &&& final(self).err_view() == g.st.err.s
-                &&& r.quit == g.quit
+                &&& r.stopped() == g.quit
+                &&& r.write_failed == g.write_failed
                 &&& (r.errors > 0) == (g.errors > 0)
             },
     {

@@ -427,24 +427,36 @@ fn proof_run_summary_record() {
     let before = RunSummary {
         errors: kani::any(),
         quit: kani::any(),
+        write_failed: kani::any(),
     };
-    let outcome = match kani::any::<u8>() % 3 {
+    let outcome = match kani::any::<u8>() % 4 {
         0 => UnitOutcome::Completed,
         1 => UnitOutcome::Failed,
-        _ => UnitOutcome::Quit,
+        2 => UnitOutcome::Quit,
+        _ => UnitOutcome::OutputFailed,
     };
     let mut after = before;
     let stop = after.record(outcome);
-    assert_eq!(stop, outcome == UnitOutcome::Quit);
+    assert_eq!(
+        stop,
+        outcome == UnitOutcome::Quit || outcome == UnitOutcome::OutputFailed
+    );
     match outcome {
         UnitOutcome::Completed => assert_eq!(after, before),
         UnitOutcome::Failed => {
             assert_eq!(after.quit, before.quit);
+            assert_eq!(after.write_failed, before.write_failed);
             assert_eq!(after.errors, before.errors.saturating_add(1));
         }
         UnitOutcome::Quit => {
             assert!(after.quit);
+            assert_eq!(after.write_failed, before.write_failed);
             assert_eq!(after.errors, before.errors);
+        }
+        UnitOutcome::OutputFailed => {
+            assert!(after.write_failed);
+            assert_eq!(after.quit, before.quit);
+            assert_eq!(after.errors, before.errors.saturating_add(1));
         }
     }
 }

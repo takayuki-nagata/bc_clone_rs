@@ -283,12 +283,14 @@ impl Evaluator {
         let ghost y = apply(k, x);
         proof { if hyp { lemma_den_done(ks1, y); } }
         let assignment = Self::is_assignment_ref(code, e, Ghost(nodes));
+        let mut r = Ok(BCNum::zero());
         if !assignment {
             let mut text = v.format_bytes(self.obase);
             text.push(10);
             proof { bc_spec::output::lemma_write_wrapped_append(out_log(&self.stdout_writer), out_col(&self.stdout_writer), text@); }
-            self.stdout_writer.write_bytes(&text);
-            self.stdout_writer.flush_out();
+            if !self.stdout_writer.print_bytes(&text) {
+                r = Err(BcError::OutputFailed);
+            }
         }
         proof {
             if hyp && !assignment {
@@ -297,7 +299,7 @@ impl Evaluator {
                 lemma_format_num(x.val, x.st.obase);
             }
         }
-        (Step::Ret(Ok(BCNum::zero())), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: y }))
+        (Step::Ret(r), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: y }))
     }
 
     #[verifier::exec_allows_no_decreases_clause]

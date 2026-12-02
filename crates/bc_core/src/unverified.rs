@@ -40,6 +40,7 @@ impl fmt::Display for BcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Quit => f.write_str("quit"),
+            Self::OutputFailed => f.write_str("cannot write standard output"),
             Self::Syntax { line, message, .. } => write!(f, "{}: {}", line, message),
             Self::Runtime { kind, func } => write!(
                 f,

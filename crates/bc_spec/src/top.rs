@@ -36,6 +36,13 @@ pub struct Input {
     pub text: Seq<u8>,
 }
 
+/// The device of standard output: how many prints it takes before it fails (`None` if it never
+/// fails), and the reason it then gives (the text of the operating system's error).
+pub struct Device {
+    pub left: Option<u64>,
+    pub reason: Seq<u8>,
+}
+
 /// Everything a run of `bc_clone` makes observable. `not_modeled` marks a run that left the
 /// specification (it ran out of fuel).
 pub struct Outcome {
@@ -46,27 +53,41 @@ pub struct Outcome {
 }
 
 /// The state between units: the evaluator, the number of failed units, and whether `quit` was
-/// read or the run left the specification.
+/// read or the run left the specification. `quit` stops the run; it is also set with
+/// `write_failed`, when a write to standard output failed.
 pub struct RunState {
     pub st: EState,
     pub errors: u64,
     pub quit: bool,
+    pub write_failed: bool,
     pub not_modeled: bool,
 }
 
-/// The initial evaluator: `scale = 0`, `ibase = obase = 10`, no names, no output.
-pub open spec fn initial(max_depth: u64) -> EState {
+/// The initial evaluator: `scale = 0`, `ibase = obase = 10`, no names, no output, and a device
+/// that takes `left` prints (`None`: any number).
+pub open spec fn initial(max_depth: u64, left: Option<u64>) -> EState {
+    let limit = match left { Some(n) => (true, n), None => (false, 0u64) };
     EState {
         vars: seq![], arrays: seq![], funcs: seq![],
         scale: 0u32, ibase: 10u32, obase: 10u32,
         out: bytes_empty(), err: bytes_empty(), col: 0u64,
         brk: false, ret: false, ret_val: zero_num(),
-        calls: names_empty(), depth: 0u64, max_depth: max_depth, has_inv: false, inv_ibase: 10u32,
+        calls: names_empty(), depth: 0u64, max_depth: max_depth, has_inv: false, inv_ibase: 10u32, limited: limit.0, left: limit.1,
     }
 }
 
 pub open spec fn failed(rs: RunState, st: EState) -> RunState {
-    RunState { st: st, errors: if rs.errors < 0xffff_ffffu64 { (rs.errors + 1) as u64 } else { rs.errors }, quit: false, not_modeled: false }
+    RunState { st: st, errors: if rs.errors < 0xffff_ffffu64 { (rs.errors + 1) as u64 } else { rs.errors }, quit: false, write_failed: false, not_modeled: false }
+}
+
+/// A unit that ended because the device refused a print: it counts as failed, and the run stops.
+pub open spec fn stopped(rs: RunState, st: EState) -> RunState {
+    RunState { st: st, errors: failed(rs, st).errors, quit: true, write_failed: true, not_modeled: false }
+}
+
+/// `bc: cannot write standard output: <reason>`.
+pub open spec fn write_diag(reason: Seq<u8>) -> Seq<u8> {
+    seq![98u8, 99, 58, 32, 99, 97, 110, 110, 111, 116, 32, 119, 114, 105, 116, 101, 32, 115, 116, 97, 110, 100, 97, 114, 100, 32, 111, 117, 116, 112, 117, 116, 58, 32].add(reason).push(10u8)
 }
 
 /// `<source> <line>: ` for a line of a unit that starts at line `first`.
@@ -137,21 +158,23 @@ pub open spec fn run_parse_result(opts: Options, rs: RunState, source: Seq<u8>, 
     let reject = opts.reject_extensions;
     let st1 = with_err(st0, bytes_add(st0.err, ext_diags(p.st.ext, source, first, reject)));
     if p.err.out_of_fuel {
-        RunState { st: st1, errors: rs.errors, quit: true, not_modeled: true }
+        RunState { st: st1, errors: rs.errors, quit: true, write_failed: false, not_modeled: true }
     } else if reject && p.st.ext.len() > 0 && p.ok {
         failed(rs, st1)
     } else if !p.ok {
         if p.err.quit {
-            RunState { st: st1, errors: rs.errors, quit: true, not_modeled: false }
+            RunState { st: st1, errors: rs.errors, quit: true, write_failed: false, not_modeled: false }
         } else {
             failed(rs, with_err(st1, bytes_push(bytes_add(bytes_add(st1.err, at_line(source, first, p.err.line)), p.err.msg), 10u8)))
         }
     } else {
         let r = exec_items(arena_code(p.st.nodes).s, p.list, st1, 0x4000_0000_0000_0000u64);
         if r.ok {
-            RunState { st: r.st, errors: rs.errors, quit: false, not_modeled: false }
+            RunState { st: r.st, errors: rs.errors, quit: false, write_failed: false, not_modeled: false }
         } else if r.err.out_of_fuel {
-            RunState { st: r.st, errors: rs.errors, quit: true, not_modeled: true }
+            RunState { st: r.st, errors: rs.errors, quit: true, write_failed: false, not_modeled: true }
+        } else if r.err.out_failed {
+            stopped(rs, with_flags(r.st, false, false, r.st.ret_val))
         } else {
             let st2 = with_flags(r.st, false, false, r.st.ret_val);
             failed(rs, with_err(st2, bytes_add(st2.err, runtime_diag(r.err))))
@@ -159,7 +182,7 @@ pub open spec fn run_parse_result(opts: Options, rs: RunState, source: Seq<u8>, 
     }
 }
 
-/// Runs the units of one input, stopping at `quit`.
+/// Runs the units of one input, stopping at `quit` or a failed write.
 pub open spec fn run_units(opts: Options, rs: RunState, source: Seq<u8>, units: Seq<Unit>) -> RunState
     decreases units.len()
 {
@@ -167,7 +190,7 @@ pub open spec fn run_units(opts: Options, rs: RunState, source: Seq<u8>, units: 
     else { run_units(opts, run_unit(opts, rs, source, units[0]), source, units.drop_first()) }
 }
 
-/// Runs the inputs in order, stopping at `quit`.
+/// Runs the inputs in order, stopping at `quit` or a failed write.
 pub open spec fn run_inputs(opts: Options, rs: RunState, inputs: Seq<Input>) -> RunState
     decreases inputs.len()
 {
@@ -178,11 +201,21 @@ pub open spec fn run_inputs(opts: Options, rs: RunState, inputs: Seq<Input>) -> 
     }
 }
 
+/// What a run that ended in `rs` makes observable, on a device that gives `reason` when it fails.
+pub open spec fn outcome(rs: RunState, reason: Seq<u8>) -> Outcome {
+    Outcome {
+        stdout: bytes_seq(rs.st.out),
+        stderr: if rs.write_failed { bytes_seq(rs.st.err).add(write_diag(reason)) } else { bytes_seq(rs.st.err) },
+        status: if rs.errors > 0 { 1u8 } else { 0u8 },
+        not_modeled: rs.not_modeled,
+    }
+}
+
 /// The meaning of `bc_clone` with `opts` on `inputs` (the file operands in order, then
-/// standard input): exit status 1 if any unit failed.
-pub open spec fn run(opts: Options, inputs: Seq<Input>) -> Outcome {
-    let rs = run_inputs(opts, RunState { st: initial(opts.max_eval_depth), errors: 0u64, quit: false, not_modeled: false }, inputs);
-    Outcome { stdout: bytes_seq(rs.st.out), stderr: bytes_seq(rs.st.err), status: if rs.errors > 0 { 1u8 } else { 0u8 }, not_modeled: rs.not_modeled }
+/// standard input), writing to `dev`: exit status 1 if any unit failed. A print that the device
+/// refuses ends its unit and the run, which is reported once.
+pub open spec fn run(opts: Options, inputs: Seq<Input>, dev: Device) -> Outcome {
+    outcome(run_inputs(opts, RunState { st: initial(opts.max_eval_depth, dev.left), errors: 0u64, quit: false, write_failed: false, not_modeled: false }, inputs), dev.reason)
 }
 
 } // exec_spec_verified!

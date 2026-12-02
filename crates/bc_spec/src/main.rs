@@ -3,7 +3,7 @@
 //! `bc_spec_oracle`: the executable specification (`bc_spec`) as a command with the interface of
 //! `bc_clone`, used as the oracle of the differential tests.
 
-use bc_spec::top::{ExecInput, ExecOptions, NOT_MODELED, exec_run};
+use bc_spec::top::{ExecDevice, ExecInput, ExecOptions, NOT_MODELED, exec_run};
 
 /// Stack for the compiled specification, whose functions recurse once per digit, token and
 /// syntax-tree level.
@@ -73,7 +73,16 @@ fn oracle_main() {
         text: stdin,
     });
 
-    let outcome = exec_run(&opts, &inputs);
+    // The device never fails unless `BC_SPEC_OUT_WRITES` gives the number of prints it takes.
+    let dev = ExecDevice {
+        left: std::env::var("BC_SPEC_OUT_WRITES")
+            .ok()
+            .and_then(|v| v.parse().ok()),
+        reason: std::env::var("BC_SPEC_OUT_REASON")
+            .unwrap_or_default()
+            .into_bytes(),
+    };
+    let outcome = exec_run(&opts, &inputs, &dev);
     if outcome.not_modeled {
         not_modeled("out of fuel");
     }

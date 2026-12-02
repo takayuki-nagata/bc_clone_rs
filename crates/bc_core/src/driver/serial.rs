@@ -118,6 +118,7 @@ impl SerialRepl {
             &&& r_top(self.evaluator, self.rs@.st)
             &&& self.limit < usize::MAX - 2
             &&& !self.rs@.not_modeled
+            &&& !self.rs@.write_failed
             &&& !self.ended ==> !self.rs@.quit
         }
     }
@@ -219,12 +220,12 @@ impl SerialRepl {
             }),
             r.ed_view() == bc_spec::serial::editor_start(),
             r.staged_view() is None,
-            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64)).rs,
+            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64, e.left_view())).rs,
             r.hyp_view() ==> r.out_view() == r.state_view().st.out.s && r.err_view() == r.state_view().st.err.s,
     {
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
-        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64)).rs;
+        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64, e.left_view())).rs;
         let ghost pre = arbitrary();
         let ghost goal = arbitrary();
         let policy = e.extension_policy;
@@ -333,7 +334,7 @@ impl SerialRepl {
                 if self.quit_ends && matches!(o, UnitOutcome::Quit) {
                     self.ended = true;
                 }
-                let ghost rs3 = if rs2.quit && !self.quit_ends { RunState { quit: false, ..rs2 } } else { rs2 };
+                let ghost rs3 = bc_spec::serial::unit_end(cfg, rs2);
                 let ghost hyp2 = s0.hyp@ && !rs2.not_modeled;
                 self.hyp = Ghost(hyp2);
                 self.rs = Ghost(rs3);
@@ -347,7 +348,7 @@ impl SerialRepl {
                     }
                     if hyp2 {
                         assert(r_outcome(o, e1, rs, rs2));
-                        assert(q == rs2.quit);
+                        assert(q == (rs2.quit && !rs2.write_failed));
                         assert(e1.quit_flag == false);
                         assert(self.evaluator == e1);
                         assert(self.ed_view() =~= s0.goal@.ed);

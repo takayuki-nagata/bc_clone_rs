@@ -189,20 +189,26 @@ pub struct Serial {
 pub open spec fn serial_start(st: EState) -> Serial {
     Serial {
         ed: editor_start(),
-        rs: RunState { st: st, errors: 0u64, quit: false, not_modeled: false },
+        rs: RunState { st: st, errors: 0u64, quit: false, write_failed: false, not_modeled: false },
         term: seq![],
     }
 }
 
+/// The run after a unit that ended in `rs`: a failed write ends only its unit, and so does `quit`
+/// unless it ends the REPL.
+pub open spec fn unit_end(cfg: SerialCfg, rs: RunState) -> RunState {
+    if rs.write_failed || (rs.quit && !cfg.quit_ends) { RunState { quit: false, write_failed: false, ..rs } } else { rs }
+}
+
 /// The serial REPL after `b` is typed. The unit a line completes runs with `run_unit`; with
-/// `quit_ends` false, `quit` ends only that unit.
+/// `quit_ends` false, `quit` ends only that unit; so does a failed write, always.
 pub open spec fn serial_feed(opts: Options, cfg: SerialCfg, s: Serial, b: u8) -> Serial {
     let rs2 = match ed_unit(cfg, s.ed, b) {
         Some(u) => run_unit(opts, s.rs, serial_source(), u),
         None => s.rs,
     };
-    let ed2 = ed_feed(cfg, s.ed, b, rs2.quit);
-    let rs3 = if rs2.quit && !cfg.quit_ends { RunState { quit: false, ..rs2 } } else { rs2 };
+    let ed2 = ed_feed(cfg, s.ed, b, rs2.quit && !rs2.write_failed);
+    let rs3 = unit_end(cfg, rs2);
     let shown = if !s.ed.ended && ed_key(cfg, s.ed, b) is Eval { prompt(ed2) } else { seq![] };
     Serial { ed: ed2, rs: rs3, term: s.term + echo(cfg, s.ed, b) + shown }
 }

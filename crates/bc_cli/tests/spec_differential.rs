@@ -11,6 +11,8 @@
 //!   numbers, syntax and lexical errors, `while`/`break`, `quit`, extensions under `-w` and
 //!   `-s`, and strings long enough to wrap.
 //! - `prop_byte_inputs_match_spec` feeds invalid UTF-8, NUL and control characters.
+//! - `prop_full_output_matches_spec` (Linux) runs programs whose standard output is a file that
+//!   takes only a given number of bytes, so that a print fails.
 //! - `prop_spec_matches_gnu_bc` checks the specification itself against GNU bc on the inputs
 //!   where GNU bc follows POSIX (the generator of `differential_proptest.rs`).
 //! - `prop_parser_output_corresponds_to_*` check, in-process and without the oracle, what the
@@ -102,6 +104,114 @@ fn check_against_spec(input: &[u8], flags: &[&str]) -> bool {
         "Exit status mismatch!\nProgram: {shown:?}\nFlags: {flags:?}"
     );
     true
+}
+
+/// The exit status, standard output and standard error of the oracle.
+#[cfg(target_os = "linux")]
+type SpecResult = (i32, Vec<u8>, Vec<u8>);
+
+/// The specification's result for `input` on a device that takes `writes` prints (`None`: any
+/// number); `None` if the oracle takes too long or leaves the model.
+#[cfg(target_os = "linux")]
+fn spec_with_device(oracle: &str, input: &[u8], writes: Option<usize>) -> Option<SpecResult> {
+    let reason = std::io::Error::from_raw_os_error(libc::EFBIG).to_string();
+    let writes = writes.map_or_else(String::new, |n| n.to_string());
+    let envs = [
+        ("BC_SPEC_MAX_DEPTH", MAX_DEPTH),
+        ("BC_SPEC_MAX_EVAL_DEPTH", MAX_EVAL_DEPTH),
+        ("BC_SPEC_OUT_WRITES", writes.as_str()),
+        ("BC_SPEC_OUT_REASON", reason.as_str()),
+    ];
+    let r = run_command_raw(oracle, &[], &envs, input);
+    (r.0 != TIMED_OUT && r.0 != NOT_MODELED).then_some(r)
+}
+
+/// Runs `input` through bc_clone with a standard output that takes each of `capacities` bytes,
+/// and through the specification with the device that takes the prints that fit; requires the
+/// same standard error and exit status, and the first bytes of the whole output up to the
+/// capacity (the failed print may be written in part). Returns the number of cases compared: a
+/// case in which nothing fails, or that the oracle cannot run, is not.
+#[cfg(target_os = "linux")]
+fn check_full_output(input: &[u8], capacities: std::ops::Range<usize>) -> usize {
+    let Some(oracle) = oracle() else {
+        return 0;
+    };
+    let Some((_, whole, _)) = spec_with_device(&oracle, input, None) else {
+        return 0;
+    };
+    // The results on the devices that take 0, 1, ... prints, as far as a capacity needs them.
+    let mut results: Vec<SpecResult> = Vec::new();
+    let mut compared = 0;
+    for capacity in capacities {
+        if whole.len() <= capacity {
+            break;
+        }
+        // The last device whose output fits (an empty print always fits).
+        while results.last().is_none_or(|r| r.1.len() <= capacity) {
+            match spec_with_device(&oracle, input, Some(results.len())) {
+                Some(r) if results.len() < 64 => results.push(r),
+                _ => return compared,
+            }
+        }
+        let fits = results.iter().rfind(|r| r.1.len() <= capacity).unwrap();
+        compare_full_output(input, capacity, &whole, fits);
+        compared += 1;
+    }
+    compared
+}
+
+/// Compares bc_clone, writing to a file that takes `capacity` bytes, with the specification's
+/// result `spec`; `whole` is the output without a limit.
+#[cfg(target_os = "linux")]
+fn compare_full_output(input: &[u8], capacity: usize, whole: &[u8], spec: &SpecResult) {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let (spec_code, spec_out, spec_err) = spec;
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("bc_clone_full_{}_{k}", std::process::id()));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bc_clone"));
+    command
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(&path).unwrap())
+        .stderr(Stdio::piped());
+    let limit = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(capacity).unwrap(),
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: `signal` and `setrlimit` are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            // A write beyond the limit fails with EFBIG instead of ending the process.
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let out = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let shown = String::from_utf8_lossy(input);
+    assert!(
+        out == whole[..capacity] && out.starts_with(spec_out),
+        "Stdout mismatch!\nProgram: {shown:?}\nCapacity: {capacity}\nbc_clone: {out:?}\nspec: {spec_out:?}"
+    );
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        (Some(*spec_code), String::from_utf8_lossy(spec_err)),
+        "Program: {shown:?}\nCapacity: {capacity}"
+    );
+    assert_eq!(*spec_code, 1);
 }
 
 /// Constants with hexadecimal digits (meaningful once `ibase` is above 10).
@@ -245,6 +355,25 @@ proptest! {
     }
 }
 
+/// A print that fails in a function, in a loop, in a loop that never ends, before a runtime
+/// error, and at each byte of a wrapped number.
+#[cfg(target_os = "linux")]
+#[test]
+fn full_output_matches_spec() {
+    let programs: [&[u8]; 5] = [
+        b"define f(x) { auto y\n \"in f\"; y = x; return (y) }\nfor (i = 0; i < 5; i++) f(i) + f(i)\n7\n",
+        b"1; 2; 3 / 0\n4\n\"a\"\"b\"\n",
+        b"a[2] = 5; if (a[2]) { a[2]; a[2] }\nwhile (a[1] < 4) { a[1] = a[1] + 1; a[1] }\nquit\n",
+        b"\"\"; 1234567890123456789012345678901234567890123456789012345678901234567890123456789; \"\"\n3\n",
+        b"\"x\xff\"; 1 )\n2\n",
+    ];
+    let mut failing = 0;
+    for program in programs {
+        failing += check_full_output(program, 0..60);
+    }
+    assert!(oracle().is_none() || failing > 100, "{failing}");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 40,
@@ -252,6 +381,12 @@ proptest! {
         failure_persistence: None,
         .. ProptestConfig::default()
     })]
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prop_full_output_matches_spec(prog in spec_program(), capacity in 0..30usize) {
+        check_full_output(prog.as_bytes(), capacity..capacity + 1);
+    }
 
     #[test]
     fn prop_nested_programs_match_spec(prog in deep_program()) {

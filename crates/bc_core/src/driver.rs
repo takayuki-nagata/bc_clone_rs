@@ -45,8 +45,9 @@ use bc_spec::lexer_lemmas::lemma_block_scan_split;
 use bc_spec::parser::{ExtUse, PCfg, PErr, PR, PState, parse_unit, pr_err};
 #[cfg(verus_keep_ghost)]
 use bc_spec::top::{
-    Input, Options, RunState, at_line, ext_diags, initial, run, run_inputs, run_parse_result,
-    run_parsed_unit, run_unit as spec_run_unit, run_units, unit_start, unit_too_long_msg,
+    Device, Input, Options, RunState, at_line, ext_diags, initial, run, run_inputs,
+    run_parse_result, run_parsed_unit, run_unit as spec_run_unit, run_units, unit_start,
+    unit_too_long_msg, write_diag,
 };
 pub use serial::{Fed, SERIAL_MAX_LINE, SerialRepl};
 pub use session::Session;
@@ -86,6 +87,9 @@ pub enum UnitOutcome {
     Failed,
     /// `quit` was read; processing must stop.
     Quit,
+    /// A print failed: standard output cannot be written. The unit ended there and counts as
+    /// failed; processing must stop.
+    OutputFailed,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -160,7 +164,7 @@ pub(crate) open spec fn r_parsed(parsed: Result<Vec<usize>, BcError>, ext: Seq<(
         Err(BcError::Quit) => !p.ok && p.err.quit,
         Err(BcError::Syntax { line, message, .. }) => !p.ok && !p.err.quit && p.err.line == line as u64
             && p.err.msg == text_view(message),
-        Err(BcError::Runtime { .. }) => false,
+        Err(BcError::Runtime { .. }) | Err(BcError::OutputFailed) => false,
     }
 }
 
@@ -168,9 +172,10 @@ pub(crate) open spec fn r_parsed(parsed: Result<Vec<usize>, BcError>, ext: Seq<(
 /// specification leaves its model there (it ran out of fuel).
 pub(crate) open spec fn r_outcome(r: UnitOutcome, e: Evaluator, rs: RunState, rs2: RunState) -> bool {
     !rs2.not_modeled ==> r_top(e, rs2.st) && !rs2.not_modeled && match r {
-        UnitOutcome::Completed => !rs2.quit && rs2.errors == rs.errors,
-        UnitOutcome::Failed => !rs2.quit && rs2.errors == bc_spec::top::failed(rs, rs2.st).errors,
-        UnitOutcome::Quit => rs2.quit && rs2.errors == rs.errors,
+        UnitOutcome::Completed => !rs2.quit && !rs2.write_failed && rs2.errors == rs.errors,
+        UnitOutcome::Failed => !rs2.quit && !rs2.write_failed && rs2.errors == bc_spec::top::failed(rs, rs2.st).errors,
+        UnitOutcome::Quit => rs2.quit && !rs2.write_failed && rs2.errors == rs.errors,
+        UnitOutcome::OutputFailed => rs2.quit && rs2.write_failed && rs2.errors == bc_spec::top::failed(rs, rs2.st).errors,
     }
 }
 
@@ -184,23 +189,6 @@ proof fn lemma_r_top(e: Evaluator, st: EState, d: u64)
 }
 
 impl Evaluator {
-    /// Flushes standard output.
-    fn flush_stdout(&mut self)
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            *final(self) == (Evaluator { stdout_writer: final(self).stdout_writer, ..*old(self) }),
-            out_log(&final(self).stdout_writer) == out_log(&old(self).stdout_writer),
-            out_col(&final(self).stdout_writer) == out_col(&old(self).stdout_writer),
-    {
-        let ghost e0 = *self;
-        self.stdout_writer.flush_out();
-        proof {
-            lemma_inv_frame(e0, *self);
-        }
-    }
-
     /// Flushes the diagnostic stream.
     fn flush_stderr(&mut self)
         requires
@@ -366,6 +354,31 @@ impl Evaluator {
         }
     }
 
+    /// Writes `bc: cannot write standard output: <reason>` (the specification's `write_diag`).
+    fn write_output_diag(&mut self, reason: &[u8])
+        ensures
+            old(self).inv() ==> final(self).inv(),
+            same_but_err(*old(self), *final(self)),
+            err_log(&final(self).stderr_writer) == err_log(&old(self).stderr_writer).add(write_diag(reason@)),
+    {
+        let ghost e0 = *self;
+        let ghost log0 = err_log(&self.stderr_writer);
+        let head: [u8; 34] = [98, 99, 58, 32, 99, 97, 110, 110, 111, 116, 32, 119, 114, 105, 116, 101, 32, 115, 116, 97, 110, 100, 97, 114, 100, 32, 111, 117, 116, 112, 117, 116, 58, 32];
+        self.stderr_writer.write_bytes(&head);
+        self.stderr_writer.write_bytes(reason);
+        let nl: [u8; 1] = [10];
+        self.stderr_writer.write_bytes(&nl);
+        self.stderr_writer.flush_err();
+        proof {
+            assert(err_log(&self.stderr_writer) =~= log0.add(write_diag(reason@))) by {
+                assert(head@ =~= seq![98u8, 99, 58, 32, 99, 97, 110, 110, 111, 116, 32, 119, 114, 105, 116, 101, 32, 115, 116, 97, 110, 100, 97, 114, 100, 32, 111, 117, 116, 112, 117, 116, 58, 32]);
+            }
+            if e0.inv() {
+                lemma_inv_frame(e0, *self);
+            }
+        }
+    }
+
     /// The part of `run_unit` after parsing (the specification's `run_unit` after
     /// `parse_unit`): the `-w` / `-s` diagnostics, the statements, and the diagnostic of an
     /// error. Its postcondition is the refinement theorem of a unit given the result `p` of
@@ -425,7 +438,6 @@ impl Evaluator {
                 let code = Rc::new(code);
                 let r = self.exec_items_ref(&code, &stmts, Ghost(p.st.nodes.s), Ghost(p.list), Ghost(st1));
                 let ghost e_run = *self;
-                self.flush_stdout();
                 let ghost x = bc_spec::top::exec_items(p.st.nodes.s, p.list, st1, 0x4000_0000_0000_0000u64);
                 match r {
                     Ok(()) => {
@@ -459,6 +471,20 @@ impl Evaluator {
                         }
                         UnitOutcome::Failed
                     },
+                    Err(BcError::OutputFailed) => {
+                        self.clear_flags();
+                        proof {
+                            if hyp && !rs2.not_modeled {
+                                assert(!p.err.out_of_fuel && p.ok);
+                                assert(done(x));
+                                assert(r_state(e1, st1));
+                                assert(r_unit(Err(BcError::OutputFailed), e_run, x, 0));
+                                assert(r_err(BcError::OutputFailed, x.err));
+                                lemma_r_top(*self, with_flags(x.st, false, false, x.st.ret_val), 0);
+                            }
+                        }
+                        UnitOutcome::OutputFailed
+                    },
                     Err(BcError::Quit) => UnitOutcome::Quit,
                     Err(BcError::Syntax { line, message, .. }) => {
                         // Not produced by execution.
@@ -469,7 +495,6 @@ impl Evaluator {
                 }
             },
             Err(BcError::Quit) => {
-                self.flush_stdout();
                 proof {
                     if hyp {
                         lemma_r_top(*self, st1, 0);
@@ -478,7 +503,6 @@ impl Evaluator {
                 UnitOutcome::Quit
             },
             Err(BcError::Syntax { line, message, .. }) => {
-                self.flush_stdout();
                 self.write_syntax_diag(source, first_line, line, &message);
                 self.flush_stderr();
                 proof {
@@ -490,12 +514,13 @@ impl Evaluator {
             },
             Err(BcError::Runtime { kind, func }) => {
                 // Not produced by the parser.
-                self.flush_stdout();
                 self.clear_flags();
                 self.write_runtime_diag(&kind, &func);
                 self.flush_stderr();
                 UnitOutcome::Failed
             },
+            // Not produced by the parser.
+            Err(BcError::OutputFailed) => UnitOutcome::OutputFailed,
         }
     }
 }
@@ -544,25 +569,52 @@ impl Evaluator {
     }
 }
 
+impl UnitOutcome {
+    /// Whether processing must stop after the unit.
+    pub open spec fn stops(self) -> bool {
+        self == UnitOutcome::Quit || self == UnitOutcome::OutputFailed
+    }
+}
+
 /// Summary of processing a whole source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunSummary {
-    /// Number of units that failed with a syntax or runtime error.
+    /// Number of units that failed: with a syntax or runtime error, or with output that could not
+    /// be written.
     pub errors: usize,
     /// Whether `quit` stopped processing.
     pub quit: bool,
+    /// Whether a failed write to standard output stopped processing.
+    pub write_failed: bool,
 }
 
 impl RunSummary {
+    /// Whether processing stopped, because of `quit` or a failed write.
+    pub open spec fn stopped(self) -> bool {
+        self.quit || self.write_failed
+    }
+
+    /// Whether processing stopped, because of `quit` or a failed write.
+    pub fn is_stopped(&self) -> (r: bool)
+        ensures
+            r == self.stopped(),
+    {
+        self.quit || self.write_failed
+    }
+
     /// Counts the outcome of one unit: a failed unit adds an error (at most `usize::MAX`), and
-    /// `quit` is recorded. Returns `true` when processing must stop, that is after `quit`.
+    /// `quit` or a failed write is recorded. Returns `true` when processing must stop, that is
+    /// after `quit` or a failed write.
     pub fn record(&mut self, outcome: UnitOutcome) -> (stop: bool)
         ensures
-            stop == (outcome == UnitOutcome::Quit),
+            stop == outcome.stops(),
             outcome == UnitOutcome::Completed ==> *final(self) == *old(self),
-            outcome == UnitOutcome::Failed ==> final(self).quit == old(self).quit && final(self).errors == (
-                if old(self).errors < usize::MAX { (old(self).errors + 1) as usize } else { old(self).errors }),
-            outcome == UnitOutcome::Quit ==> final(self).quit && final(self).errors == old(self).errors,
+            outcome == UnitOutcome::Failed || outcome == UnitOutcome::OutputFailed ==> final(self).quit == old(self).quit
+                && final(self).errors == (if old(self).errors < usize::MAX { (old(self).errors + 1) as usize } else { old(self).errors }),
+            outcome == UnitOutcome::Failed ==> final(self).write_failed == old(self).write_failed,
+            outcome == UnitOutcome::OutputFailed ==> final(self).write_failed,
+            outcome == UnitOutcome::Quit ==> final(self).quit && final(self).errors == old(self).errors
+                && final(self).write_failed == old(self).write_failed,
     {
         match outcome {
             UnitOutcome::Completed => false,
@@ -574,6 +626,13 @@ impl RunSummary {
             },
             UnitOutcome::Quit => {
                 self.quit = true;
+                true
+            },
+            UnitOutcome::OutputFailed => {
+                if self.errors < usize::MAX {
+                    self.errors += 1;
+                }
+                self.write_failed = true;
                 true
             },
         }
@@ -1154,19 +1213,19 @@ impl Evaluator {
         let ghost hyp = r_text_pre(*self, policy, limit, eval_limit, opts, rs);
         let mut units = UnitCursor::new();
         proof { units.lemma_fresh(text@); }
-        let mut summary = RunSummary { errors: 0, quit: false };
+        let mut summary = RunSummary { errors: 0, quit: false, write_failed: false };
         let ghost mut cur = rs;
         let mut done = false;
         while !done
             invariant
                 self.inv(),
                 units.inv(text@),
-                !summary.quit,
+                !summary.quit && !summary.write_failed,
                 hyp == r_text_pre(*old(self), policy, limit, eval_limit, opts, rs),
                 goal == run_units(opts, rs, src, split_units(text@)),
                 src == source@,
                 done ==> units.rest(text@).len() == 0,
-                (hyp && !goal.not_modeled) ==> r_top(*self, cur.st) && !cur.quit && !cur.not_modeled
+                (hyp && !goal.not_modeled) ==> r_top(*self, cur.st) && !cur.quit && !cur.write_failed && !cur.not_modeled
                     && run_units(opts, cur, src, units.rest(text@)) == goal
                     && (cur.errors > 0) == (rs.errors > 0 || summary.errors > 0),
             decreases units.rest(text@).len(), if done { 0int } else { 1int },
@@ -1206,6 +1265,21 @@ impl Evaluator {
                             }
                             return summary;
                         },
+                        UnitOutcome::OutputFailed => {
+                            if summary.errors < usize::MAX {
+                                summary.errors += 1;
+                            }
+                            summary.write_failed = true;
+                            proof {
+                                if hyp && !goal.not_modeled {
+                                    assert(!next.not_modeled);
+                                    assert(next.quit);
+                                    lemma_run_units_stop(opts, next, src, units.rest(text@));
+                                    assert(goal == next);
+                                }
+                            }
+                            return summary;
+                        },
                     }
                     proof { if hyp && !goal.not_modeled { cur = next; } }
                 },
@@ -1221,6 +1295,7 @@ pub(crate) open spec fn r_source_pre(e: Evaluator, opts: Options, rs: RunState) 
     &&& r_opts(e, opts)
     &&& e.max_depth < usize::MAX - 2
     &&& !rs.quit
+    &&& !rs.write_failed
     &&& !rs.not_modeled
 }
 
@@ -1228,6 +1303,7 @@ pub(crate) open spec fn r_source_pre(e: Evaluator, opts: Options, rs: RunState) 
 pub(crate) open spec fn r_text_pre(e: Evaluator, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState) -> bool {
     &&& r_step_pre(e, policy, limit, eval_limit, opts, rs)
     &&& !rs.quit
+    &&& !rs.write_failed
     &&& !rs.not_modeled
 }
 
@@ -1237,7 +1313,8 @@ pub(crate) open spec fn r_text(r: RunSummary, e0: Evaluator, e: Evaluator, polic
     let goal = run_units(opts, rs, src, split_units(text));
     (r_text_pre(e0, policy, limit, eval_limit, opts, rs) && !goal.not_modeled) ==> {
         &&& r_top(e, goal.st)
-        &&& goal.quit == r.quit
+        &&& goal.quit == r.stopped()
+        &&& goal.write_failed == r.write_failed
         &&& (goal.errors > 0) == (rs.errors > 0 || r.errors > 0)
     }
 }
@@ -1248,24 +1325,26 @@ pub(crate) open spec fn r_source(r: RunSummary, e0: Evaluator, e: Evaluator, opt
     let goal = run_units(opts, rs, src, split_units(text));
     (r_source_pre(e0, opts, rs) && !goal.not_modeled) ==> {
         &&& r_top(e, goal.st)
-        &&& goal.quit == r.quit
+        &&& goal.quit == r.stopped()
+        &&& goal.write_failed == r.write_failed
         &&& (goal.errors > 0) == (rs.errors > 0 || r.errors > 0)
     }
 }
 
 /// A front end may set the nesting limit of a new evaluator: the state is then the initial one
 /// for that limit.
-pub(crate) proof fn lemma_set_limit(e: Evaluator, d: u64, limit: usize, eval_limit: usize)
+pub(crate) proof fn lemma_set_limit(e: Evaluator, d: u64, left: Option<u64>, limit: usize, eval_limit: usize)
     requires
-        r_top(e, initial(d)),
+        r_top(e, initial(d, left)),
     ensures
-        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial(eval_limit as u64)),
+        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial(eval_limit as u64, left)),
 {
 }
 
-/// The state before the first input of `bc_clone` (the start of the specification's `run`).
-pub(crate) open spec fn start_state(opts: Options) -> RunState {
-    RunState { st: initial(opts.max_eval_depth), errors: 0u64, quit: false, not_modeled: false }
+/// The state before the first input of `bc_clone` (the start of the specification's `run`), with
+/// a device that takes `left` prints.
+pub(crate) open spec fn start_state(opts: Options, left: Option<u64>) -> RunState {
+    RunState { st: initial(opts.max_eval_depth, left), errors: 0u64, quit: false, write_failed: false, not_modeled: false }
 }
 
 /// The specification's options for the settings of an evaluator.
@@ -1344,12 +1423,13 @@ proof fn lemma_line_step(a0: UnitAccumulator, a1: UnitAccumulator, line: Seq<u8>
 ///
 /// Its theorem: if the evaluator started in the specification's initial state (`Evaluator::new`
 /// and `configure`) and the front end did nothing else to it, then once the last input has
-/// ended, the output, the diagnostics and the exit status (`exit_status`) are those of the
+/// ended, the output, the diagnostics and the exit status (`finish`) are those of the
 /// specification's `run` on the inputs started, unless it leaves its model. The text of a line
 /// input is its lines one after another; the theorem stops applying if a line is empty, has a
 /// newline before its end, or follows one that does not end with a newline, or if the line count
-/// saturates (`takes_line`; `run_line` ensures that it goes on applying otherwise). A
-/// unit run outside (`record_unmodeled`) is counted, but the theorem no longer applies.
+/// saturates (`takes_line`; `run_line` ensures that it goes on applying otherwise). A print that
+/// the device refuses ends its unit and the run, as in the specification, whose device takes as
+/// many prints as the evaluator's (`left_view`). A unit run outside (`record_unmodeled`) is counted, but the theorem no longer applies.
 ///
 /// `new` takes the extension policy and the two nesting limits from the evaluator, and every unit
 /// runs with them: a change to the evaluator's settings after `new` does not take effect.
@@ -1370,6 +1450,9 @@ pub struct InputRun {
     eval_limit: usize,
     #[allow(dead_code, reason = "a ghost field, read only by the specification")]
     opts: Ghost<SpecOptions>,
+    /// How many prints the device of standard output took when the run began.
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    left: Ghost<Option<u64>>,
     /// The theorem applies: the first evaluator corresponded to the initial state, every input
     /// was started after the previous one ended, every line given was a line, and no unit was
     /// run outside.
@@ -1391,9 +1474,9 @@ impl InputRun {
         &&& self.units.inv()
         &&& self.lines.inv()
         &&& self.open ==> self.by_lines
-        &&& (self.open && !self.summary.quit) ==> !self.finished
+        &&& (self.open && !self.summary.stopped()) ==> !self.finished
         &&& self.by_lines ==> self.inputs@.len() > 0 && self.inputs@.last() == (Input { name: self.source@, text: self.seen@ })
-        &&& self.finished ==> (self.summary.quit || self.rest_with(seq![]).len() == 0)
+        &&& self.finished ==> (self.summary.stopped() || self.rest_with(seq![]).len() == 0)
     }
 
     /// The inputs started so far, with the current one as given so far.
@@ -1404,6 +1487,11 @@ impl InputRun {
     /// The specification's options of the run.
     pub closed spec fn opts_view(self) -> Options {
         self.opts@
+    }
+
+    /// How many prints the device of standard output takes over the run (`None`: it never fails).
+    pub closed spec fn left_view(self) -> Option<u64> {
+        self.left@
     }
 
     /// Whether the theorem applies.
@@ -1424,7 +1512,7 @@ impl InputRun {
     /// The current input takes lines (`run_line`): it is a line input whose end has not been
     /// reached, and `quit` was not read.
     pub closed spec fn line_open(self) -> bool {
-        self.by_lines && self.open && !self.summary.quit
+        self.by_lines && self.open && !self.summary.stopped()
     }
 
     /// `line` goes on with the current line input as the theorem needs: it is a line (not empty,
@@ -1480,7 +1568,7 @@ impl InputRun {
         self.hyp@ ==> {
             &&& self.r_cur(e)
             &&& forall|s: Seq<u8>| #[trigger] self.may_follow(s) ==>
-                run_inputs(self.opts@, start_state(self.opts@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s))
+                run_inputs(self.opts@, start_state(self.opts@, self.left@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s))
         }
     }
 
@@ -1493,7 +1581,9 @@ impl InputRun {
         &&& cur.not_modeled ==> cur.quit
         &&& !cur.not_modeled ==> {
             &&& r_top(e, cur.st)
-            &&& cur.quit == self.summary.quit
+            &&& cur.quit == self.summary.stopped()
+            &&& cur.write_failed == self.summary.write_failed
+            &&& cur.write_failed ==> cur.errors > 0
             &&& (cur.errors > 0) == (self.summary.errors > 0)
         }
     }
@@ -1520,23 +1610,25 @@ impl InputRun {
             r.r_run(*e),
             r.hyp_view() == e.is_initial_state(),
             r.opts_view() == opts_of(*e),
+            r.left_view() == e.left_view(),
             r.inputs_view() == Seq::<Input>::empty(),
             r.finished_view(),
-            r.summary_view() == (RunSummary { errors: 0, quit: false }),
+            r.summary_view() == (RunSummary { errors: 0, quit: false, write_failed: false }),
     {
         let units = SourceUnits::new_ref(Vec::new());
         proof {
             bc_spec::lexer_lemmas::lemma_split_units(Seq::<u8>::empty());
         }
         let ghost opts = opts_of(*e);
+        let ghost left = e.left_view();
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
         let ghost inputs = Seq::<Input>::empty();
-        let ghost cur = start_state(opts);
+        let ghost cur = start_state(opts, left);
         let ghost seen = Seq::<u8>::empty();
         let ghost at_start = true;
         let r = InputRun {
-            summary: RunSummary { errors: 0, quit: false },
+            summary: RunSummary { errors: 0, quit: false, write_failed: false },
             units,
             lines: UnitAccumulator::new(),
             source: Vec::new(),
@@ -1547,6 +1639,7 @@ impl InputRun {
             limit: e.max_depth,
             eval_limit: e.max_eval_depth,
             opts: Ghost(opts),
+            left: Ghost(left),
             hyp: Ghost(hyp),
             inputs: Ghost(inputs),
             cur: Ghost(cur),
@@ -1555,9 +1648,9 @@ impl InputRun {
         };
         proof {
             assert(r.units.rest().len() == 0);
-            lemma_run_units_empty(opts, start_state(opts), r.source@, r.units.rest());
+            lemma_run_units_empty(opts, start_state(opts, left), r.source@, r.units.rest());
             assert forall|s: Seq<u8>| #[trigger] r.may_follow(s) implies
-                run_inputs(opts, start_state(opts), r.inputs_with(s)) == run_units(opts, cur, r.source@, r.rest_with(s)) by {}
+                run_inputs(opts, start_state(opts, left), r.inputs_with(s)) == run_units(opts, cur, r.source@, r.rest_with(s)) by {}
         }
         r
     }
@@ -1572,6 +1665,7 @@ impl InputRun {
             final(self).wf(),
             final(self).inputs_view() == old(self).inputs_view().push(Input { name: source@, text: text@ }),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == (old(self).hyp_view() && old(self).finished_view()),
             final(self).summary_view() == old(self).summary_view(),
             forall|e: Evaluator| old(self).r_run(e) ==> #[trigger] final(self).r_run(e),
@@ -1580,9 +1674,10 @@ impl InputRun {
         let ghost old_rest = self.rest_with(seq![]);
         let ghost old_source = self.source@;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost hyp = self.hyp@ && self.finished;
-        let ghost done = run_inputs(opts, start_state(opts), self.inputs@);
+        let ghost done = run_inputs(opts, start_state(opts, left), self.inputs@);
         proof { self.lemma_with_empty(); }
         self.units = SourceUnits::new_ref(text);
         self.source = source;
@@ -1593,7 +1688,7 @@ impl InputRun {
         self.inputs = Ghost(inputs);
         self.hyp = Ghost(hyp);
         proof {
-            lemma_run_inputs_push(opts, start_state(opts), self.inputs@.drop_last(), i);
+            lemma_run_inputs_push(opts, start_state(opts, left), self.inputs@.drop_last(), i);
             assert(self.inputs@.drop_last() =~= old(self).inputs@);
             assert(self.units.rest() == split_units(i.text));
             assert forall|e: Evaluator| old(self).r_run(e) implies #[trigger] self.r_run(e) by {
@@ -1603,13 +1698,13 @@ impl InputRun {
                     if old_rest.len() == 0 {
                         lemma_run_units_empty(opts, cur, old_source, old_rest);
                     } else {
-                        assert(old(self).summary.quit);
+                        assert(old(self).summary.stopped());
                         assert(cur.quit);
                         lemma_run_units_stop(opts, cur, old_source, old_rest);
                     }
                     assert(done == cur);
                     assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                        run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {}
+                        run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {}
                 }
             }
         }
@@ -1624,9 +1719,10 @@ impl InputRun {
             final(self).wf(),
             final(self).inputs_view() == old(self).inputs_view().push(Input { name: source@, text: seq![] }),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == (old(self).hyp_view() && old(self).finished_view()),
             final(self).summary_view() == old(self).summary_view(),
-            final(self).line_open() == !old(self).summary_view().quit,
+            final(self).line_open() == !old(self).summary_view().stopped(),
             forall|line: Seq<u8>| (final(self).line_open() && 0 < line.len() < usize::MAX && forall|k: int| 0 <= k < line.len() - 1 ==> line[k] != 10u8)
                 ==> #[trigger] final(self).takes_line(line),
             final(self).pending_len() == 0,
@@ -1637,9 +1733,10 @@ impl InputRun {
         let ghost old_rest = self.rest_with(seq![]);
         let ghost old_source = self.source@;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost hyp = self.hyp@ && self.finished;
-        let ghost done = run_inputs(opts, start_state(opts), self.inputs@);
+        let ghost done = run_inputs(opts, start_state(opts, left), self.inputs@);
         proof { self.lemma_with_empty(); }
         self.lines = UnitAccumulator::new();
         self.source = source;
@@ -1661,17 +1758,17 @@ impl InputRun {
                     if old_rest.len() == 0 {
                         lemma_run_units_empty(opts, cur, old_source, old_rest);
                     } else {
-                        assert(old(self).summary.quit);
+                        assert(old(self).summary.stopped());
                         assert(cur.quit);
                         lemma_run_units_stop(opts, cur, old_source, old_rest);
                     }
                     assert(done == cur);
                     assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                        run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                        run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
                         let j = Input { name: self.source@, text: s };
                         assert(seen + s =~= s);
                         assert(self.inputs_with(s) == old(self).inputs@.push(j));
-                        lemma_run_inputs_push(opts, start_state(opts), old(self).inputs@, j);
+                        lemma_run_inputs_push(opts, start_state(opts, left), old(self).inputs@, j);
                         bc_spec::lexer_lemmas::lemma_split_units(s);
                     }
                 }
@@ -1683,12 +1780,12 @@ impl InputRun {
     fn run_taken_unit(&mut self, e: &mut Evaluator, u: (Vec<u8>, usize)) -> (r: UnitOutcome)
         requires
             old(e).inv(),
-            !old(self).summary.quit,
+            !old(self).summary.stopped(),
         ensures
             final(e).inv(),
             *final(self) == (InputRun { summary: final(self).summary, finished: final(self).finished, cur: final(self).cur, ..*old(self) }),
-            final(self).finished == (r == UnitOutcome::Quit),
-            final(self).summary.quit == (r == UnitOutcome::Quit),
+            final(self).finished == r.stops(),
+            final(self).summary.stopped() == r.stops(),
             final(self).cur@ == (if old(self).cur@.quit { old(self).cur@ } else { spec_run_unit(old(self).opts@, old(self).cur@, old(self).source@, unit_of(u)) }),
             old(self).r_cur(*old(e)) ==> final(self).r_cur(*final(e)),
             forall|rest: Seq<Unit>| #[trigger] run_units(old(self).opts@, old(self).cur@, old(self).source@, seq![unit_of(u)] + rest)
@@ -1696,13 +1793,13 @@ impl InputRun {
     {
         let ghost e0 = *e;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost src = self.source@;
         let ghost x = unit_of(u);
         let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, x) };
         let o = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(x));
-        let _ = self.summary.record(o);
-        self.finished = matches!(o, UnitOutcome::Quit);
+        self.finished = self.summary.record(o);
         self.cur = Ghost(next);
         proof {
             assert forall|rest: Seq<Unit>| #[trigger] run_units(opts, cur, src, seq![x] + rest) == run_units(opts, next, src, rest) by {
@@ -1730,6 +1827,7 @@ impl InputRun {
             final(e).inv(),
             old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == (old(self).hyp_view() && (!old(self).line_open() || old(self).takes_line(line@))),
             final(self).inputs_view() == (if old(self).line_open() {
                 old(self).inputs_view().drop_last().push(Input {
@@ -1741,7 +1839,7 @@ impl InputRun {
             }),
             !old(self).line_open() ==> r is None && final(self).summary_view() == old(self).summary_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
-            final(self).line_open() == (old(self).line_open() && !final(self).summary_view().quit),
+            final(self).line_open() == (old(self).line_open() && !final(self).summary_view().stopped()),
             // The theorem goes on applying to the next line: after a line that ends with a
             // newline, every line that is not too long can follow.
             forall|n: int| old(self).counts_lines(n + 1) ==> #[trigger] final(self).counts_lines(n),
@@ -1749,11 +1847,12 @@ impl InputRun {
                 ==> forall|l: Seq<u8>| (final(self).line_open() && 0 < l.len() && final(self).pending_len() + l.len() < usize::MAX
                     && forall|k: int| 0 <= k < l.len() - 1 ==> l[k] != 10u8) ==> #[trigger] final(self).takes_line(l),
     {
-        if !self.by_lines || !self.open || self.summary.quit {
+        if !self.by_lines || !self.open || self.summary.is_stopped() {
             return None;
         }
         let ghost e0 = *e;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost src = self.source@;
         let ghost a0 = self.lines;
@@ -1777,8 +1876,7 @@ impl InputRun {
             let ghost no = false;
             self.hyp = Ghost(no);
             let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(arbitrary()));
-            let _ = self.summary.record(o);
-            self.finished = matches!(o, UnitOutcome::Quit);
+            self.finished = self.summary.record(o);
             return Some(o);
         }
         let r = self.lines.push_line_ref(line);
@@ -1793,7 +1891,7 @@ impl InputRun {
                 proof {
                     if hyp {
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
                             assert(s0.may_follow(line@ + s));
                             assert(seen2 + s =~= s0.seen@ + (line@ + s));
                             assert(self.inputs@.drop_last() =~= s0.inputs@.drop_last());
@@ -1811,7 +1909,7 @@ impl InputRun {
                     if hyp {
                         let next = self.cur@;
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
                             assert(s0.may_follow(line@ + s));
                             assert(seen2 + s =~= s0.seen@ + (line@ + s));
                             assert(self.inputs@.drop_last() =~= s0.inputs@.drop_last());
@@ -1838,12 +1936,13 @@ impl InputRun {
             old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == old(self).hyp_view(),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
     {
-        if self.summary.quit {
+        if self.summary.is_stopped() {
             let ghost s0 = *self;
             proof { if s0.r_run(*e) && s0.hyp@ { s0.lemma_with_empty(); } }
             self.finished = true;
@@ -1851,7 +1950,7 @@ impl InputRun {
             proof {
                 if s0.r_run(*e) && s0.hyp@ {
                     assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                        run_inputs(self.opts@, start_state(self.opts@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s)) by {
+                        run_inputs(self.opts@, start_state(self.opts@, self.left@), self.inputs_with(s)) == run_units(self.opts@, self.cur@, self.source@, self.rest_with(s)) by {
                         assert(s =~= seq![]);
                         assert(self.inputs_with(s) == s0.inputs_with(s));
                         assert(self.rest_with(s) == s0.rest_with(s));
@@ -1870,7 +1969,7 @@ impl InputRun {
     /// `run_next_unit` for a line input: its end.
     fn end_lines(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
         requires
-            !old(self).summary.quit,
+            !old(self).summary.stopped(),
             old(self).by_lines,
             old(self).wf(),
             old(e).inv(),
@@ -1880,6 +1979,7 @@ impl InputRun {
             old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == old(self).hyp_view(),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
@@ -1887,6 +1987,7 @@ impl InputRun {
     {
         let ghost e0 = *e;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost src = self.source@;
         let ghost s0 = *self;
@@ -1902,7 +2003,7 @@ impl InputRun {
                 proof {
                     if hyp {
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
                             assert(s =~= seq![]);
                             assert(self.inputs_with(s) == s0.inputs_with(s));
                         }
@@ -1920,7 +2021,7 @@ impl InputRun {
                     if hyp {
                         let next = self.cur@;
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
                             assert(s =~= seq![]);
                             assert(self.inputs_with(s) == s0.inputs_with(s));
                             assert(seq![unit_of(u)] + self.rest_with(s) =~= rest0);
@@ -1935,7 +2036,7 @@ impl InputRun {
     /// `run_next_unit` for an input given as a whole text.
     fn next_text_unit(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
         requires
-            !old(self).summary.quit,
+            !old(self).summary.stopped(),
             !old(self).by_lines,
             old(self).wf(),
             old(e).inv(),
@@ -1945,6 +2046,7 @@ impl InputRun {
             old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
+            final(self).left_view() == old(self).left_view(),
             final(self).hyp_view() == old(self).hyp_view(),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
@@ -1952,6 +2054,7 @@ impl InputRun {
     {
         let ghost e0 = *e;
         let ghost opts = self.opts@;
+        let ghost left = self.left@;
         let ghost cur = self.cur@;
         let ghost src = self.source@;
         let ghost s0 = *self;
@@ -1965,7 +2068,7 @@ impl InputRun {
                 proof {
                     if hyp {
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, cur, self.source@, self.rest_with(s)) by {
                             assert(s =~= seq![]);
                         }
                     }
@@ -1974,8 +2077,7 @@ impl InputRun {
             },
             Some(o) => {
                 let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, rest0[0]) };
-                let _ = self.summary.record(o);
-                self.finished = matches!(o, UnitOutcome::Quit);
+                self.finished = self.summary.record(o);
                 self.cur = Ghost(next);
                 proof {
                     if hyp {
@@ -1987,7 +2089,7 @@ impl InputRun {
                             assert(r_step_pre(e0, self.policy, self.limit, self.eval_limit, opts, cur));
                         }
                         assert forall|s: Seq<u8>| #[trigger] self.may_follow(s) implies
-                            run_inputs(opts, start_state(opts), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
+                            run_inputs(opts, start_state(opts, left), self.inputs_with(s)) == run_units(opts, next, self.source@, self.rest_with(s)) by {
                             assert(s =~= seq![]);
                         }
                     }
@@ -2006,15 +2108,23 @@ impl InputRun {
             !final(self).hyp_view(),
             final(self).inputs_view() == old(self).inputs_view(),
     {
-        let _ = self.summary.record(outcome);
-        if matches!(outcome, UnitOutcome::Quit) {
+        if self.summary.record(outcome) {
             self.finished = true;
         }
         let ghost no = false;
         self.hyp = Ghost(no);
     }
 
-    /// Whether `quit` was read: no further input is to be run.
+    /// Whether the run has stopped, because `quit` was read or a write to standard output failed:
+    /// no further input is to be run.
+    pub fn is_stopped(&self) -> (r: bool)
+        ensures
+            r == self.summary_view().stopped(),
+    {
+        self.summary.is_stopped()
+    }
+
+    /// Whether `quit` was read.
     pub fn is_quit(&self) -> (r: bool)
         ensures
             r == self.summary_view().quit,
@@ -2030,47 +2140,105 @@ impl InputRun {
         self.summary
     }
 
-    /// The exit status of `bc_clone` (`docs/COMPATIBILITY.md` §3.1): 0 if no unit failed and every
-    /// write to standard output succeeded (`write_failed` is false), 1 otherwise. Once the last
-    /// input has ended, under the theorem, `e`'s output and diagnostics and this status are
-    /// those of the specification's `run`.
-    #[allow(unused_variables, reason = "`e` is read only by the specification")]
-    pub fn exit_status(&self, e: &Evaluator, write_failed: bool) -> (res: i32)
+    /// Once the input has ended, the specification's state is that of its run on the inputs, and
+    /// the evaluator's output and diagnostics and the summary correspond to it.
+    proof fn lemma_finished(self, e: Evaluator)
+        requires
+            self.wf(),
+            self.r_run(e),
+            self.hyp@,
+            self.finished,
         ensures
-            res == 0 <==> (self.summary_view().errors == 0 && !write_failed),
-            res == 0 || res == 1,
             ({
-                let g = run(self.opts_view(), self.inputs_view());
-                (self.wf() && self.r_run(*e) && self.hyp_view() && self.finished_view() && !g.not_modeled) ==> {
-                    &&& e.out_view() == g.stdout
-                    &&& e.err_view() == g.stderr
-                    &&& (res == 0 <==> (g.status == 0 && !write_failed))
+                let g = run_inputs(self.opts@, start_state(self.opts@, self.left@), self.inputs@);
+                !g.not_modeled ==> {
+                    &&& out_log(&e.stdout_writer) == g.st.out.s
+                    &&& err_log(&e.stderr_writer) == g.st.err.s
+                    &&& g.quit == self.summary.stopped()
+                    &&& g.write_failed == self.summary.write_failed
+                    &&& g.write_failed ==> g.errors > 0
+                    &&& (g.errors > 0) == (self.summary.errors > 0)
                 }
             }),
     {
-        proof {
-            e.lemma_views();
-            let opts = self.opts@;
-            let cur = self.cur@;
-            if self.wf() && self.r_run(*e) && self.hyp@ && self.finished {
-                self.lemma_with_empty();
-                let rest = self.rest_with(seq![]);
-                if rest.len() == 0 {
-                    lemma_run_units_empty(opts, cur, self.source@, rest);
-                } else {
-                    lemma_run_units_stop(opts, cur, self.source@, rest);
+        let opts = self.opts@;
+        let cur = self.cur@;
+        let rest = self.rest_with(seq![]);
+        self.lemma_with_empty();
+        if rest.len() == 0 {
+            lemma_run_units_empty(opts, cur, self.source@, rest);
+        } else {
+            lemma_run_units_stop(opts, cur, self.source@, rest);
+        }
+        let g = run_inputs(opts, start_state(opts, self.left@), self.inputs@);
+        assert(g == cur);
+        if !g.not_modeled {
+            assert(r_state(
+                Evaluator { eval_depth: 0, invocation_ibase: None, max_eval_depth: 0, ..e },
+                with_max_depth(with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase), 0),
+            ));
+        }
+    }
+
+    /// Ends the run: if a write to standard output failed, reports it on `e`'s diagnostic stream
+    /// with `reason`, the device's error. Returns the exit status of `bc_clone`
+    /// (`docs/COMPATIBILITY.md` §3.1): 0 if no unit failed and every write to standard output
+    /// succeeded, 1 otherwise. Once the last input has ended or the run has stopped, under the
+    /// theorem, `e`'s output (the prints that succeeded), its diagnostics and this status are
+    /// those of the specification's `run`; and once it has stopped, they are the same whatever
+    /// inputs would have followed. To be called once, at the end.
+    pub fn finish(&self, e: &mut Evaluator, reason: &[u8]) -> (res: i32)
+        ensures
+            old(e).inv() ==> final(e).inv(),
+            res == 0 <==> (self.summary_view().errors == 0 && !self.summary_view().write_failed),
+            res == 0 || res == 1,
+            ({
+                let dev = Device { left: self.left_view(), reason: reason@ };
+                let g = run(self.opts_view(), self.inputs_view(), dev);
+                (self.wf() && self.r_run(*old(e)) && self.hyp_view() && self.finished_view() && !g.not_modeled) ==> {
+                    &&& final(e).out_view() == g.stdout
+                    &&& final(e).err_view() == g.stderr
+                    &&& res == g.status as i32
+                    &&& self.summary_view().stopped() ==> forall|more: Seq<Input>| #[trigger] run(self.opts_view(), self.inputs_view() + more, dev) == g
                 }
-                let g = run_inputs(opts, start_state(opts), self.inputs@);
-                assert(g == cur);
-                if !g.not_modeled {
-                    assert(r_state(
-                        Evaluator { eval_depth: 0, invocation_ibase: None, max_eval_depth: 0, ..*e },
-                        with_max_depth(with_call(with_depth(g.st, 0), g.st.calls, false, g.st.inv_ibase), 0),
-                    ));
+            }),
+    {
+        let ghost e0 = *e;
+        let ghost dev = Device { left: self.left@, reason: reason@ };
+        if self.summary.write_failed {
+            e.write_output_diag(reason);
+        }
+        proof {
+            if self.wf() && self.r_run(e0) && self.hyp@ && self.finished {
+                self.lemma_finished(e0);
+                e0.lemma_views();
+                e.lemma_views();
+                let g = run_inputs(self.opts@, start_state(self.opts@, self.left@), self.inputs@);
+                if !g.not_modeled && self.summary.stopped() {
+                    assert forall|more: Seq<Input>| #[trigger] run(self.opts_view(), self.inputs_view() + more, dev) == run(self.opts_view(), self.inputs_view(), dev) by {
+                        lemma_run_inputs_stop(self.opts@, start_state(self.opts@, self.left@), self.inputs@, more);
+                    }
                 }
             }
         }
-        verified_cli_exit_status(self.summary.errors, write_failed)
+        verified_cli_exit_status(self.summary.errors, self.summary.write_failed)
+    }
+}
+
+/// Inputs that follow a run that stopped change nothing.
+proof fn lemma_run_inputs_stop(opts: Options, rs: RunState, xs: Seq<Input>, more: Seq<Input>)
+    requires
+        run_inputs(opts, rs, xs).quit,
+    ensures
+        run_inputs(opts, rs, xs + more) == run_inputs(opts, rs, xs),
+    decreases xs.len(),
+{
+    if xs.len() == 0 || rs.quit {
+        assert(rs.quit);
+    } else {
+        assert((xs + more)[0] == xs[0]);
+        assert((xs + more).drop_first() =~= xs.drop_first() + more);
+        lemma_run_inputs_stop(opts, run_units(opts, rs, xs[0].name, split_units(xs[0].text)), xs.drop_first(), more);
     }
 }
 
@@ -2161,7 +2329,8 @@ mod tests {
             s,
             RunSummary {
                 errors: 2,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert!(s.record(UnitOutcome::Quit));
@@ -2169,12 +2338,14 @@ mod tests {
             s,
             RunSummary {
                 errors: 2,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         let mut full = RunSummary {
             errors: usize::MAX,
             quit: false,
+            write_failed: false,
         };
         assert!(!full.record(UnitOutcome::Failed));
         assert_eq!(full.errors, usize::MAX);
@@ -2240,6 +2411,7 @@ mod tests {
                             summary.quit = true;
                             break;
                         }
+                        UnitOutcome::OutputFailed => unreachable!(),
                     }
                 }
                 summary
@@ -2268,21 +2440,24 @@ mod tests {
             session.eval_line(b"x = 5"),
             RunSummary {
                 errors: 0,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(
             session.eval_line(b"x; quit; 7\n"),
             RunSummary {
                 errors: 0,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         assert_eq!(
             session.eval_line(b"x + 1\n1/0"),
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         // `quit` is read while parsing, so nothing of its line runs.
@@ -2297,7 +2472,8 @@ mod tests {
             session.eval_line(b"1 + * 2"),
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(take().1, "(standard_in) 1: syntax error\n");
@@ -2306,14 +2482,16 @@ mod tests {
             session.run(b"x"),
             RunSummary {
                 errors: 0,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(
             session.run(b""),
             RunSummary {
                 errors: 0,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(take().0, "5\n");
@@ -2331,7 +2509,8 @@ mod tests {
             session.eval_line(b"ab = 1"),
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert!(take().1.contains("Error: "));
@@ -2340,7 +2519,8 @@ mod tests {
             session.eval_line(b"ab = 1; ab"),
             RunSummary {
                 errors: 0,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(take().0, "1\n");
@@ -2350,7 +2530,8 @@ mod tests {
             session.eval_line(b"((((1))))"),
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(take().1, "(standard_in) 1: nesting too deep\n");
@@ -2364,6 +2545,99 @@ mod tests {
         assert_eq!(STDIN_SOURCE, b"(standard_in)");
     }
 
+    /// A writer that takes `left` writes, and then fails.
+    struct Limited {
+        out: Shared,
+        left: usize,
+    }
+
+    impl fmt::Write for Limited {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.left = self.left.checked_sub(1).ok_or(fmt::Error)?;
+            self.out.write_str(s)
+        }
+    }
+
+    // SAFETY: the tests use it on one thread.
+    unsafe impl Send for Limited {}
+    impl crate::eval::BcWriter for Limited {}
+
+    #[test]
+    fn a_failed_print_ends_the_unit_and_the_run() {
+        let program: &[u8] = b"define f(x) { auto y; y = 1; \"f\"; g = 1; return (x) }\n\
+            for (i = 0; i < 3; i++) { f(i); h = i }\nj = 1\n";
+        // The device takes 0 to 5 of the 6 prints: the failing one is in the body of `f` or the
+        // statement that prints its value.
+        for left in 0..6 {
+            let out = Shared::default();
+            let err = Shared::default();
+            let limited = Limited {
+                out: out.clone(),
+                left,
+            };
+            let mut ev = Evaluator::new(false, Box::new(limited), Box::new(err.clone()));
+            let mut run = InputRun::new(&ev);
+            run.start_input(program.to_vec(), b"f".to_vec());
+            assert_eq!(run.run_next_unit(&mut ev), Some(UnitOutcome::Completed));
+            assert!(!run.is_stopped());
+            assert_eq!(run.run_next_unit(&mut ev), Some(UnitOutcome::OutputFailed));
+            assert_eq!(run.run_next_unit(&mut ev), None);
+            assert!(run.is_stopped() && !run.is_quit());
+            assert_eq!(
+                run.summary(),
+                RunSummary {
+                    errors: 1,
+                    quit: false,
+                    write_failed: true
+                }
+            );
+            assert_eq!(out.0.borrow().as_str(), &"f0\nf1\nf2\n"[..left + left / 2]);
+            // Nothing after the failed print ran, and the call was left.
+            let value = |name: &str| {
+                let v = ev.variables.get(name).and_then(|v| v.last());
+                v.map(|v| alloc::format!("{}", v.coeff))
+            };
+            let i = alloc::format!("{}", left / 2);
+            assert_eq!(value("i").as_deref(), Some(i.as_str()));
+            assert_eq!(value("g").is_some(), left >= 1);
+            assert_eq!(value("h").is_some(), left >= 2);
+            assert_eq!(value("j"), None);
+            // The frame of `y` was popped: at most its global binding, 0, is left.
+            assert!(ev.variables.get("y").is_none_or(|v| v.len() == 1));
+            assert_ne!(value("y").as_deref(), Some("1"));
+            assert!(ev.call_stack.is_empty() && !ev.break_flag && !ev.return_flag);
+            // A line input ends in the same way; the diagnostic is written once.
+            run.start_line_input(b"g".to_vec());
+            assert_eq!(run.run_line(&mut ev, b"1\n"), None);
+            assert_eq!(run.finish(&mut ev, b"no space\xff"), 1);
+            assert_eq!(
+                err.0.borrow().as_str(),
+                "bc: cannot write standard output: no space\u{fffd}\n"
+            );
+            assert_eq!(ev.run_source(b"2\n", b"s").errors, 1);
+        }
+
+        // A loop that never ends, and an input given line by line.
+        let dev = || Limited {
+            out: Shared::default(),
+            left: 3,
+        };
+        let mut ev = Evaluator::new(false, Box::new(dev()), Box::new(String::new()));
+        let mut run = InputRun::new(&ev);
+        run.start_line_input(b"s".to_vec());
+        let outcome = run.run_line(&mut ev, b"while (1) 1\n");
+        assert_eq!(outcome, Some(UnitOutcome::OutputFailed));
+        assert_eq!(run.run_next_unit(&mut ev), None);
+
+        // In a session, the device stays failed: only an input that prints fails.
+        let ev = Evaluator::new(false, Box::new(dev()), Box::new(String::new()));
+        let mut session = Session::new(ev);
+        let r = session.run(b"1\n2;3;4;5\n6\n");
+        assert!(r.write_failed && !r.quit && r.errors == 1);
+        assert_eq!(session.run(b"a = 1\n"), RunSummary::default());
+        assert!(session.run(b"a\n").write_failed);
+    }
+
     #[test]
     fn input_run_runs_the_inputs_in_order() {
         // Each input runs as `run_source` would run it on the same evaluator, until `quit`.
@@ -2373,7 +2647,7 @@ mod tests {
         let mut ev = Evaluator::new(false, Box::new(out.clone()), Box::new(err.clone()));
         ev.configure(DEFAULT_MAX_DEPTH, DEFAULT_MAX_DEPTH, ExtensionPolicy::Allow);
         let mut run = InputRun::new(&ev);
-        assert_eq!(run.exit_status(&ev, false), 0);
+        assert_eq!(run.finish(&mut ev, b""), 0);
         assert_eq!(run.run_next_unit(&mut ev), None);
         let mut outcomes = Vec::new();
         for (k, &text) in inputs.iter().enumerate() {
@@ -2398,11 +2672,12 @@ mod tests {
             run.summary(),
             RunSummary {
                 errors: 1,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         assert!(run.is_quit());
-        assert_eq!(run.exit_status(&ev, false), 1);
+        assert_eq!(run.finish(&mut ev, b""), 1);
 
         let out2 = Shared::default();
         let err2 = Shared::default();
@@ -2414,17 +2689,17 @@ mod tests {
         assert_eq!(*err.0.borrow(), *err2.0.borrow());
         assert_eq!(out.0.borrow().as_str(), "1\n2\n1\n");
 
-        // The exit status counts failed writes and units run outside, and `quit` ends the input.
+        // The exit status counts units run outside, and `quit` ends the input.
         let mut run = InputRun::new(&ev);
-        assert_eq!(run.exit_status(&ev, true), 1);
         run.record_unmodeled(UnitOutcome::Completed);
-        assert_eq!(run.exit_status(&ev, false), 0);
+        assert_eq!(run.finish(&mut ev, b""), 0);
         run.record_unmodeled(UnitOutcome::Failed);
         assert_eq!(
             run.summary(),
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         run.record_unmodeled(UnitOutcome::Failed);
@@ -2432,7 +2707,8 @@ mod tests {
             run.summary(),
             RunSummary {
                 errors: 2,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         run.start_input(b"1\n2\n".to_vec(), b"g".to_vec());
@@ -2445,12 +2721,13 @@ mod tests {
             run.summary(),
             RunSummary {
                 errors: 0,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         run.start_input(b"1\n".to_vec(), b"h".to_vec());
         assert_eq!(run.run_next_unit(&mut ev), None);
-        assert_eq!(run.exit_status(&ev, false), 0);
+        assert_eq!(run.finish(&mut ev, b""), 0);
     }
 
     /// Runs `inputs` through one `InputRun` (each as a whole text, or line by line), and returns
@@ -2484,7 +2761,7 @@ mod tests {
             }
             assert_eq!(run.run_next_unit(&mut ev), None);
         }
-        let status = run.exit_status(&ev, false);
+        let status = run.finish(&mut ev, b"");
         let out = out.0.borrow().clone();
         let err = err.0.borrow().clone();
         (outcomes, out, err, run.summary(), status)
@@ -2515,7 +2792,8 @@ mod tests {
             summary,
             RunSummary {
                 errors: 0,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         assert_eq!(status, 0);
@@ -2541,7 +2819,7 @@ mod tests {
         assert_eq!(run.run_next_unit(&mut ev), None);
         assert_eq!(run.run_line(&mut ev, b"8\n"), None);
         assert_eq!(out.0.borrow().as_str(), "2\n4\n5\n6\n7\n");
-        assert_eq!(run.exit_status(&ev, false), 0);
+        assert_eq!(run.finish(&mut ev, b""), 0);
     }
 
     #[test]
@@ -2713,7 +2991,8 @@ mod tests {
             summary,
             RunSummary {
                 errors: 1,
-                quit: false
+                quit: false,
+                write_failed: false
             }
         );
         assert_eq!(out, "7\n");
@@ -2749,7 +3028,8 @@ mod tests {
             summary,
             RunSummary {
                 errors: 0,
-                quit: true
+                quit: true,
+                write_failed: false
             }
         );
         assert_eq!(out, "1\n");

@@ -700,8 +700,8 @@ fn test_closed_pipe_ends_by_sigpipe() {
     assert_eq!(status.signal(), Some(libc::SIGPIPE), "{status:?}");
 }
 
-/// Output that cannot be written (`/dev/full`) stops processing after its unit, is reported
-/// once, and makes the status 1; GNU bc exits with 0.
+/// Output that cannot be written (`/dev/full`) stops processing at once, even in a unit that
+/// never ends, is reported once, and makes the status 1; GNU bc exits with 0.
 #[cfg(target_os = "linux")]
 #[test]
 fn test_output_to_a_full_device_fails() {
@@ -710,24 +710,27 @@ fn test_output_to_a_full_device_fails() {
         return;
     };
     let bin_path = env!("CARGO_BIN_EXE_bc_clone");
-    let mut child = Command::new(bin_path)
-        .stdin(Stdio::piped())
-        .stdout(full)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn");
-    {
-        use std::io::Write;
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"1\n1/0\n").unwrap();
+    for input in [&b"1\n1/0\n"[..], b"1; 1/0\n", b"while (1) 1\n"] {
+        let mut child = Command::new(bin_path)
+            .stdin(Stdio::piped())
+            .stdout(full.try_clone().unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn");
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input).unwrap();
+        }
+        let status = wait_at_most(&mut child, 20);
+        assert_eq!(status.code(), Some(1));
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("bc: cannot write standard output: ") && stderr.lines().count() == 1,
+            "{stderr}"
+        );
     }
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        stderr.starts_with("bc: cannot write standard output: ") && stderr.lines().count() == 1,
-        "{stderr}"
-    );
 }
 
 /// A file name that is not UTF-8 is opened, and named byte for byte in the diagnostics, as

@@ -43,7 +43,7 @@ impl Evaluator {
     }
 
     /// Runs the next unit of `units`, or returns `None` after the last one. A front end that
-    /// calls this until `None` or [`UnitOutcome::Quit`] runs the text as [`Evaluator::run_source`]
+    /// calls this until `None`, [`UnitOutcome::Quit`] or [`UnitOutcome::OutputFailed`] runs the text as [`Evaluator::run_source`]
     /// does.
     #[verifier::external_body]
     // coverage: miri(running_the_units_one_at_a_time_is_running_the_source); why: boundary
