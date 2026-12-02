@@ -131,6 +131,7 @@ impl SerialRepl {
     /// The specification's options: the evaluator's extension policy and nesting limits.
     pub closed spec fn opts_view(self) -> Options {
         Options {
+            mathlib: false,
             reject_extensions: self.policy == ExtensionPolicy::Reject,
             warn_extensions: self.policy == ExtensionPolicy::Warn,
             max_depth: self.limit as u64,
@@ -213,6 +214,7 @@ impl SerialRepl {
             r.hyp_view() == e.is_initial_state(),
             r.cfg_view().quit_ends == quit_ends,
             r.opts_view() == (Options {
+                mathlib: false,
                 reject_extensions: e.settings_view().0 == ExtensionPolicy::Reject,
                 warn_extensions: e.settings_view().0 == ExtensionPolicy::Warn,
                 max_depth: e.settings_view().1 as u64,
@@ -220,12 +222,12 @@ impl SerialRepl {
             }),
             r.ed_view() == bc_spec::serial::editor_start(),
             r.staged_view() is None,
-            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64, e.left_view())).rs,
+            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64, e.left_view(), false)).rs,
             r.hyp_view() ==> r.out_view() == r.state_view().st.out.s && r.err_view() == r.state_view().st.err.s,
     {
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
-        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64, e.left_view())).rs;
+        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64, e.left_view(), false)).rs;
         let ghost pre = arbitrary();
         let ghost goal = arbitrary();
         let policy = e.extension_policy;

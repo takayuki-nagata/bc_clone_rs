@@ -25,6 +25,7 @@ fn parse_args(args: &[String]) -> (ExecOptions, Vec<String>) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(2_000_000);
     let mut opts = ExecOptions {
+        mathlib: false,
         reject_extensions: false,
         warn_extensions: false,
         max_depth,
@@ -42,7 +43,7 @@ fn parse_args(args: &[String]) -> (ExecOptions, Vec<String>) {
                 match flag {
                     's' => opts.reject_extensions = true,
                     'w' => opts.warn_extensions = true,
-                    'l' => not_modeled("-l"),
+                    'l' => opts.mathlib = true,
                     _ => not_modeled("invalid option"),
                 }
             }

@@ -257,10 +257,15 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   loop over `UnitAccumulator::push_line` and `run_unit`. `run_source` no longer splits the whole
   text into units before running the first one, so it no longer holds a second copy of the text.
 - **Executable specification.** `crates/bc_spec` defines `bc_clone`'s stdout, stderr and exit
-  status for any input without `-l`: input units, tokens, parsing, evaluation, output
-  and diagnostics. `exec_spec_verified!` compiles it into the reference interpreter
+  status for any input: input units, tokens, parsing, evaluation, output
+  and diagnostics. With `-l`, `scale` starts at 20 and each function of the library gives the
+  exact value of its real function truncated toward zero, or `argument too large` for the
+  arguments of `e` and `j` that `bc_clone` rejects (`crates/bc_spec/src/reals.rs`).
+  `exec_spec_verified!` compiles it into the reference interpreter
   `bc_spec_oracle` (`scripts/build_spec_oracle.sh`) and proves the compiled code equal to the
-  specification, and lemmas prove its arithmetic and output exact against integer definitions
+  specification, except that the oracle cannot compute the library's values: it stops with
+  "not modeled" at the first call of one (assuming that `std::process::exit` does not
+  return; the real functions are declared without a definition in `trusted_reals.rs`), and lemmas prove its arithmetic and output exact against integer definitions
   (`spec_num.rs`, `l0_format`). It is a Cargo package outside `default-members`, verified with
   `cargo verus verify -p bc_spec`.
 - **Arithmetic and output.** `BCNum`'s operations (`add`, `sub`, `mul`, `try_div`, `try_mod_op`,
@@ -282,7 +287,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   as axioms with their sources in `crates/bc_core/src/trusted_math.rs`.
 - **Tests.** `crates/bc_cli/tests/spec_differential.rs` compares `bc_clone` with the specification
   on random programs, including inputs that cannot be compared with GNU `bc` (syntax errors,
-  `ibase` changes, `-s`/`-w`, `quit`, invalid UTF-8), checks the parser's output against the
+  `ibase` changes, `-s`/`-w`, `-l` without calls of its functions, `quit`, invalid UTF-8), checks the parser's output against the
   specification's, and checks the specification against GNU `bc`. The POSIX conformance script
   also runs against the specification (`BC_BIN=target/bc_spec_oracle`). A second differential
   fuzzer generates deeply nested programs.

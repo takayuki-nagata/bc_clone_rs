@@ -16,9 +16,10 @@ test suites: if the implementation and this document disagree, that is a bug in 
 > `crates/bc_cli/tests/integration_tests.rs`, `scripts/run_posix_compliance_tests.sh`, or the unit
 > tests of `bc_core`. A change in behavior must update this document in the same commit.
 >
-> **Executable specification.** `crates/bc_spec` states the same behavior (without `-l`) as a
+> **Executable specification.** `crates/bc_spec` states the same behavior as a
 > Verus function from input bytes to stdout, stderr and exit status, which the differential tests
-> run as their oracle. Where this document is silent, for example on the exact order of
+> run as their oracle. The values of the `-l` functions are the exact values of §3.4, which the
+> oracle cannot compute: it stops at the first call of one. Where this document is silent, for example on the exact order of
 > evaluation in §3.5, the specification is the reference.
 
 ---

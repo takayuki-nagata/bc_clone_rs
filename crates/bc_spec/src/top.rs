@@ -20,10 +20,11 @@ pub const NOT_MODELED: u8 = 125;
 
 exec_spec_verified! {
 
-/// Command-line options that the specification models (`-s` and `-w`), and the nesting limits
+/// Command-line options that the specification models (`-l`, `-s` and `-w`), and the nesting limits
 /// of the front end: `Evaluator::max_depth` (parsing) and `Evaluator::max_eval_depth`, which
 /// every unit takes as the state's `max_depth` when it starts (`unit_start`).
 pub struct Options {
+    pub mathlib: bool,
     pub reject_extensions: bool,
     pub warn_extensions: bool,
     pub max_depth: u64,
@@ -63,16 +64,16 @@ pub struct RunState {
     pub not_modeled: bool,
 }
 
-/// The initial evaluator: `scale = 0`, `ibase = obase = 10`, no names, no output, and a device
-/// that takes `left` prints (`None`: any number).
-pub open spec fn initial(max_depth: u64, left: Option<u64>) -> EState {
+/// The initial evaluator: `scale = 0` (20 with the math library), `ibase = obase = 10`, no
+/// names, no output, and a device that takes `left` prints (`None`: any number).
+pub open spec fn initial(max_depth: u64, left: Option<u64>, mathlib: bool) -> EState {
     let limit = match left { Some(n) => (true, n), None => (false, 0u64) };
     EState {
         vars: seq![], arrays: seq![], funcs: seq![],
-        scale: 0u32, ibase: 10u32, obase: 10u32,
+        scale: if mathlib { 20u32 } else { 0u32 }, ibase: 10u32, obase: 10u32,
         out: bytes_empty(), err: bytes_empty(), col: 0u64,
         brk: false, ret: false, ret_val: zero_num(),
-        calls: names_empty(), depth: 0u64, max_depth: max_depth, has_inv: false, inv_ibase: 10u32, limited: limit.0, left: limit.1,
+        calls: names_empty(), depth: 0u64, max_depth: max_depth, has_inv: false, inv_ibase: 10u32, limited: limit.0, left: limit.1, mathlib: mathlib,
     }
 }
 
@@ -215,7 +216,7 @@ pub open spec fn outcome(rs: RunState, reason: Seq<u8>) -> Outcome {
 /// standard input), writing to `dev`: exit status 1 if any unit failed. A print that the device
 /// refuses ends its unit and the run, which is reported once.
 pub open spec fn run(opts: Options, inputs: Seq<Input>, dev: Device) -> Outcome {
-    outcome(run_inputs(opts, RunState { st: initial(opts.max_eval_depth, dev.left), errors: 0u64, quit: false, write_failed: false, not_modeled: false }, inputs), dev.reason)
+    outcome(run_inputs(opts, RunState { st: initial(opts.max_eval_depth, dev.left, opts.mathlib), errors: 0u64, quit: false, write_failed: false, not_modeled: false }, inputs), dev.reason)
 }
 
 } // exec_spec_verified!

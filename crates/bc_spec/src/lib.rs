@@ -41,8 +41,15 @@
 //! Functions that are compiled with `exec_spec_unverified!` because their equivalence proof
 //! does not go through are listed here: (none yet).
 //!
-//! **Not modeled** (the oracle exits with `NOT_MODELED`): `-l`, SIGINT,
-//! unreadable files, memory exhaustion. Standard input is one text, also when `bc_clone` reads
+//! **The math library** (`-l`) is specified in `reals` by the exact values of the real
+//! functions (declared without a definition in `trusted_reals`), which the oracle cannot
+//! compute: its compiled `math_call` (`trusted_math_exec`, which assumes that
+//! `std::process::exit` does not return) ends the oracle with `NOT_MODELED` at the first call
+//! of `s`, `c`, `a`, `l`, `e` or `j`; the rest of a `-l` run (`scale` 20, user functions of
+//! those names) runs on it. These two files are the crate's only assumptions.
+//!
+//! **Not modeled** (the oracle exits with `NOT_MODELED`): the values of the `-l` functions
+//! (above), SIGINT, unreadable files, memory exhaustion. Standard input is one text, also when `bc_clone` reads
 //! it interactively line by line (`InputRun::run_line`); the oracle prints its output at the end.
 //! The serial REPL of the embedded targets is specified in `serial` with `spec fn`s only: the
 //! oracle does not run it. `BC_SPEC_MAX_DEPTH` sets `max_depth` (default 100000,
@@ -72,8 +79,11 @@ pub mod output;
 pub mod parser;
 pub mod persist;
 pub mod power;
+pub mod reals;
 #[cfg(verus_keep_ghost)]
 pub mod serial;
 pub mod spec_num;
 pub mod top;
+pub mod trusted_math_exec;
+pub mod trusted_reals;
 pub mod values;

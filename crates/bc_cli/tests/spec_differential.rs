@@ -9,7 +9,8 @@
 //! - `prop_matches_spec` generates what `differential_proptest.rs` cannot compare with GNU bc:
 //!   `ibase` changes and hexadecimal digits, `sqrt(0)` and `sqrt(1)`, odd powers of negative
 //!   numbers, syntax and lexical errors, `while`/`break`, `quit`, extensions under `-w` and
-//!   `-s`, and strings long enough to wrap.
+//!   `-s`, and strings long enough to wrap, also with `-l` (a call of the math library leaves
+//!   the oracle's model, so such a case is skipped).
 //! - `prop_byte_inputs_match_spec` feeds invalid UTF-8, NUL and control characters.
 //! - `prop_full_output_matches_spec` (Linux) runs programs whose standard output is a file that
 //!   takes only a given number of bytes, so that a print fails.
@@ -302,7 +303,15 @@ fn spec_program() -> impl Strategy<Value = String> {
 }
 
 fn flags() -> impl Strategy<Value = Vec<&'static str>> {
-    prop::sample::select(vec![vec![], vec!["-w"], vec!["-s"], vec!["-sw"]])
+    prop::sample::select(vec![
+        vec![],
+        vec!["-w"],
+        vec!["-s"],
+        vec!["-sw"],
+        vec!["-l"],
+        vec!["-lw"],
+        vec!["-ls"],
+    ])
 }
 
 /// Long operator chains, and parentheses and recursion up to a thousand levels deep.
@@ -363,6 +372,44 @@ proptest! {
     #[test]
     fn prop_byte_inputs_match_spec(input in byte_input()) {
         check_against_spec(&input, &[]);
+    }
+}
+
+/// With `-l`, the specification runs everything but the values of the library's functions:
+/// `scale` starts at 20, a user function of the same name replaces one, and a call with other
+/// arguments is of an undefined function. A call of the library leaves the oracle's model.
+#[test]
+fn math_library_outside_its_values_matches_spec() {
+    let cases: &[&[u8]] = &[
+        b"scale\n1/3\n",
+        b"define s(x) {\nreturn (x + 1)\n}\ns(2)\n",
+        b"define j(n, x) {\nreturn (n * x)\n}\nj(3, 4)\n",
+        b"s(1, 2)\n",
+        b"j(1)\n",
+        b"e()\n",
+        b"a[0] = 1\nl(a[])\n",
+        b"a[0] = 1\nj(a[], 1)\n",
+        b"x(1)\n",
+        b"sin(1)\n",
+    ];
+    for &input in cases {
+        for flags in [&["-l"][..], &["-ls"], &["-lw"]] {
+            let compared = check_against_spec(input, flags);
+            assert!(
+                compared || oracle().is_none(),
+                "skipped: {input:?} {flags:?}"
+            );
+        }
+    }
+    if let Some(oracle) = oracle() {
+        for input in [&b"s(1)\n"[..], b"scale = 2; x = e(1)\n", b"j(0, 1)\n"] {
+            let (code, _, err) = run_command_raw(&oracle, &["-l"], &[], input);
+            assert_eq!(code, NOT_MODELED, "{input:?}");
+            assert!(
+                String::from_utf8_lossy(&err).contains("not modeled"),
+                "{input:?}"
+            );
+        }
     }
 }
 

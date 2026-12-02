@@ -136,8 +136,10 @@ pub(crate) open spec fn r_opts(e: Evaluator, opts: Options) -> bool {
     r_settings(e.extension_policy, e.max_depth, e.max_eval_depth, opts)
 }
 
-/// The options of the specification are this extension policy and these nesting limits.
+/// The options of the specification are this extension policy and these nesting limits, without
+/// the math library.
 pub(crate) open spec fn r_settings(policy: ExtensionPolicy, max_depth: usize, max_eval_depth: usize, opts: Options) -> bool {
+    &&& !opts.mathlib
     &&& opts.reject_extensions == (policy == ExtensionPolicy::Reject)
     &&& opts.warn_extensions == (policy == ExtensionPolicy::Warn)
     &&& opts.max_depth == max_depth as u64
@@ -1335,21 +1337,22 @@ pub(crate) open spec fn r_source(r: RunSummary, e0: Evaluator, e: Evaluator, opt
 /// for that limit.
 pub(crate) proof fn lemma_set_limit(e: Evaluator, d: u64, left: Option<u64>, limit: usize, eval_limit: usize)
     requires
-        r_top(e, initial(d, left)),
+        r_top(e, initial(d, left, false)),
     ensures
-        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial(eval_limit as u64, left)),
+        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial(eval_limit as u64, left, false)),
 {
 }
 
 /// The state before the first input of `bc_clone` (the start of the specification's `run`), with
 /// a device that takes `left` prints.
 pub(crate) open spec fn start_state(opts: Options, left: Option<u64>) -> RunState {
-    RunState { st: initial(opts.max_eval_depth, left), errors: 0u64, quit: false, write_failed: false, not_modeled: false }
+    RunState { st: initial(opts.max_eval_depth, left, opts.mathlib), errors: 0u64, quit: false, write_failed: false, not_modeled: false }
 }
 
 /// The specification's options for the settings of an evaluator.
 pub closed spec fn opts_of(e: Evaluator) -> Options {
     Options {
+        mathlib: false,
         reject_extensions: e.extension_policy == ExtensionPolicy::Reject,
         warn_extensions: e.extension_policy == ExtensionPolicy::Warn,
         max_depth: e.max_depth as u64,

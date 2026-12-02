@@ -114,6 +114,7 @@ impl Session {
     /// these options (the specification's `unit_start`).
     pub closed spec fn opts_view(self) -> Options {
         Options {
+            mathlib: false,
             reject_extensions: self.policy == ExtensionPolicy::Reject,
             warn_extensions: self.policy == ExtensionPolicy::Warn,
             max_depth: self.limit as u64,
@@ -143,17 +144,18 @@ impl Session {
             e.inv() ==> r.inv(),
             r.hyp_view() == e.is_initial_state(),
             r.opts_view() == (Options {
+                mathlib: false,
                 reject_extensions: e.settings_view().0 == ExtensionPolicy::Reject,
                 warn_extensions: e.settings_view().0 == ExtensionPolicy::Warn,
                 max_depth: e.settings_view().1 as u64,
                 max_eval_depth: e.settings_view().2 as u64,
             }),
-            r.hyp_view() ==> r.state_view() == initial(e.settings_view().2 as u64, e.left_view()),
+            r.hyp_view() ==> r.state_view() == initial(e.settings_view().2 as u64, e.left_view(), false),
             r.hyp_view() ==> r.out_view() == r.state_view().out.s && r.err_view() == r.state_view().err.s,
     {
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
-        let ghost st = initial(e.max_eval_depth as u64, e.left_view());
+        let ghost st = initial(e.max_eval_depth as u64, e.left_view(), false);
         let policy = e.extension_policy;
         let limit = e.max_depth;
         let eval_limit = e.max_eval_depth;
@@ -264,6 +266,7 @@ impl Session {
         ensures
             old(self).inv() ==> final(self).inv(),
             final(self).opts_view() == (Options {
+                mathlib: false,
                 reject_extensions: policy == ExtensionPolicy::Reject,
                 warn_extensions: policy == ExtensionPolicy::Warn,
                 ..old(self).opts_view()

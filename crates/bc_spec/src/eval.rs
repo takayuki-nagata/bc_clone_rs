@@ -16,6 +16,8 @@ use crate::parser::*;
 // The stack types are part of the state, so they are re-exported with it.
 pub use crate::persist::*;
 use crate::power::*;
+use crate::reals::*;
+use crate::trusted_math_exec::*;
 use vstd::contrib::exec_spec::*;
 use vstd::prelude::*;
 
@@ -77,6 +79,8 @@ pub struct EState {
     /// `bc_core` about whole states take some 50 times as long.)
     pub limited: bool,
     pub left: u64,
+    /// Whether the math library (`-l`) is loaded.
+    pub mathlib: bool,
 }
 
 /// What ended an evaluation: a runtime error (its message, and the function it is attributed to,
@@ -117,6 +121,8 @@ pub open spec fn msg_scale_too_large() -> Seq<u8> { seq![115u8, 99, 97, 108, 101
 pub open spec fn msg_nesting_too_deep() -> Seq<u8> { seq![110u8, 101, 115, 116, 105, 110, 103, 32, 116, 111, 111, 32, 100, 101, 101, 112] }
 /// `Parameter number mismatch`
 pub open spec fn msg_parameter_mismatch() -> Seq<u8> { seq![80u8, 97, 114, 97, 109, 101, 116, 101, 114, 32, 110, 117, 109, 98, 101, 114, 32, 109, 105, 115, 109, 97, 116, 99, 104] }
+/// `argument too large` (math library)
+pub open spec fn msg_math_argument_too_large() -> Seq<u8> { seq![97u8, 114, 103, 117, 109, 101, 110, 116, 32, 116, 111, 111, 32, 108, 97, 114, 103, 101] }
 /// `Function <name> not defined.`
 pub open spec fn msg_undefined_function(name: Seq<u8>) -> Seq<u8> { seq![70u8, 117, 110, 99, 116, 105, 111, 110, 32].add(name).add(seq![32u8, 110, 111, 116, 32, 100, 101, 102, 105, 110, 101, 100, 46]) }
 /// `Parameter type mismatch parameter <name>.`
@@ -132,6 +138,7 @@ pub open spec fn num_err_msg(e: NumErr) -> Seq<u8> {
         NumErr::ExponentTooLarge => msg_exponent_too_large(),
         NumErr::ScaleTooLarge => msg_scale_too_large(),
         NumErr::NegativeSqrt => msg_negative_sqrt(),
+        NumErr::MathArgumentTooLarge => msg_math_argument_too_large(),
     }
 }
 
@@ -174,48 +181,48 @@ pub open spec fn er_out(st: EState) -> ER {
 }
 
 pub open spec fn with_vars(st: EState, vars: Seq<VarBind>) -> EState {
-    EState { vars: vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_arrays(st: EState, arrays: Seq<ArrBind>) -> EState {
-    EState { vars: st.vars, arrays: arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_funcs(st: EState, funcs: Seq<Func>) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_regs(st: EState, scale: u32, ibase: u32, obase: u32) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: scale, ibase: ibase, obase: obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: scale, ibase: ibase, obase: obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_out(st: EState, out: Bytes, col: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: out, err: st.err, col: col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: out, err: st.err, col: col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_err(st: EState, err: Bytes) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_flags(st: EState, brk: bool, ret: bool, ret_val: Num) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: brk, ret: ret, ret_val: ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: brk, ret: ret, ret_val: ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_depth(st: EState, depth: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_max_depth(st: EState, max_depth: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 pub open spec fn with_call(st: EState, calls: NameStack, has_inv: bool, inv_ibase: u32) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: calls, depth: st.depth, max_depth: st.max_depth, has_inv: has_inv, inv_ibase: inv_ibase, limited: st.limited, left: st.left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: calls, depth: st.depth, max_depth: st.max_depth, has_inv: has_inv, inv_ibase: inv_ibase, limited: st.limited, left: st.left, mathlib: st.mathlib }
 }
 
 /// `st` with the device taking `left` more prints, if it is limited.
 pub open spec fn with_left(st: EState, left: u64) -> EState {
-    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: left }
+    EState { vars: st.vars, arrays: st.arrays, funcs: st.funcs, scale: st.scale, ibase: st.ibase, obase: st.obase, out: st.out, err: st.err, col: st.col, brk: st.brk, ret: st.ret, ret_val: st.ret_val, calls: st.calls, depth: st.depth, max_depth: st.max_depth, has_inv: st.has_inv, inv_ibase: st.inv_ibase, limited: st.limited, left: left, mathlib: st.mathlib }
 }
 
 /// How many more prints the device takes before it fails; `None` if it never fails.
@@ -812,14 +819,64 @@ pub open spec fn in_function(e: RErr, name: Seq<u8>) -> RErr {
     if e.has_func { e } else { RErr { out_of_fuel: e.out_of_fuel, out_failed: e.out_failed, msg: e.msg, has_func: true, func: name } }
 }
 
-/// A call of a user function (`-l` is not modeled, so other names are undefined).
+/// A call of `s`, `c`, `a`, `l` or `e` with one expression argument.
+pub open spec fn is_math1(name: Seq<u8>, args: Seq<Arg>) -> bool {
+    name.len() == 1 && (name[0] == 115u8 || name[0] == 99u8 || name[0] == 97u8 || name[0] == 108u8 || name[0] == 101u8)
+        && args.len() == 1 && !args[0].is_array
+}
+
+/// A call of `j` with two expression arguments.
+pub open spec fn is_math2(name: Seq<u8>, args: Seq<Arg>) -> bool {
+    name.len() == 1 && name[0] == 106u8 && args.len() == 2 && !args[0].is_array && !args[1].is_array
+}
+
+/// The result of `-l`'s function `name` at the evaluated arguments, with the `scale` in effect
+/// after evaluating them.
+pub open spec fn math_er(st: EState, name: Seq<u8>, a: Num, b: Num) -> ER {
+    match math_call(name, a, b, st.scale) {
+        NumRes::Ok(v) => er_ok(st, v),
+        NumRes::Err(e) => er_err(st, num_err_msg(e)),
+    }
+}
+
+/// `s(e)`, `c(e)`, `a(e)`, `l(e)` or `e(e)` (`Frame::Math1`).
+pub open spec fn ev_math1(nodes: Seq<Node>, name: Seq<u8>, e: usize, st: EState, fuel: u64) -> ER
+    decreases fuel
+{
+    if fuel == 0 { er_fuel(st) }
+    else {
+        let x = ev(nodes, e, st, (fuel - 1) as u64);
+        if !x.ok { x } else { math_er(x.st, name, x.val, x.val) }
+    }
+}
+
+/// `j(l, r)` (`Frame::MathJ1` and `Frame::MathJ2`).
+pub open spec fn ev_math2(nodes: Seq<Node>, name: Seq<u8>, l: usize, r: usize, st: EState, fuel: u64) -> ER
+    decreases fuel
+{
+    if fuel == 0 { er_fuel(st) }
+    else {
+        let x = ev(nodes, l, st, (fuel - 1) as u64);
+        if !x.ok { x }
+        else {
+            let y = ev(nodes, r, x.st, (fuel - 1) as u64);
+            if !y.ok { y } else { math_er(y.st, name, x.val, y.val) }
+        }
+    }
+}
+
+/// A call: of a user function, else, with `-l`, of the math library; other names are undefined.
 pub open spec fn ev_call(nodes: Seq<Node>, name: Seq<u8>, args: Seq<Arg>, st: EState, fuel: u64) -> ER
     decreases fuel
 {
     if fuel == 0 { er_fuel(st) }
     else {
         match find_func(st.funcs, name) {
-            None => er_err(st, msg_undefined_function(name)),
+            None => {
+                if st.mathlib && is_math1(name, args) { ev_math1(nodes, name, args[0].expr, st, (fuel - 1) as u64) }
+                else if st.mathlib && is_math2(name, args) { ev_math2(nodes, name, args[0].expr, args[1].expr, st, (fuel - 1) as u64) }
+                else { er_err(st, msg_undefined_function(name)) }
+            },
             Some(f) => {
                 if args.len() != f.params.len() { er_err(st, msg_parameter_mismatch()) }
                 else {

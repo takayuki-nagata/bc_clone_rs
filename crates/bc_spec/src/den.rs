@@ -161,6 +161,12 @@ pub enum K {
     ArgVal(Seq<Node>, Func, Seq<Arg>, Seq<Param>, Seq<u8>, Seq<ArgVal>),
     /// A running function body, and the arena of its caller.
     Call(Func, Saved, Seq<Node>),
+    /// The argument of `s`, `c`, `a`, `l` or `e` (`Frame::Math1`): the function's name.
+    Math1(Seq<u8>),
+    /// The first argument of `j` (`Frame::MathJ1`): `(nodes, name, second argument)`.
+    MathJ1(Seq<Node>, Seq<u8>, usize),
+    /// The second argument of `j` (`Frame::MathJ2`): the name and the first value.
+    MathJ2(Seq<u8>, Num),
     Body(Seq<Node>, Seq<usize>),
     List(Seq<Node>, Seq<usize>),
     /// An expression statement.
@@ -196,6 +202,11 @@ pub open spec fn after_args(f: Func, a: ArgsR) -> ER {
 
 pub open spec fn bin_r(op: u8, a: Num, x: ER) -> ER {
     if !x.ok { x } else { arith(x.st, op, a, x.val) }
+}
+
+/// `j` with its first value `a`, once its second argument gives `x`.
+pub open spec fn math_j(name: Seq<u8>, a: Num, x: ER) -> ER {
+    if !x.ok { x } else { math_er(x.st, name, a, x.val) }
 }
 
 pub open spec fn rel_r(op: u8, a: Num, x: ER) -> ER {
@@ -291,6 +302,9 @@ pub open spec fn apply(k: K, x: ER) -> ER {
             after_args(f, bs_args(nodes, a, p, x.st, acc.push(v)))
         },
         K::Call(f, s, _) => leave(f, s, x),
+        K::Math1(name) => if !x.ok { x } else { math_er(x.st, name, x.val, x.val) },
+        K::MathJ1(nodes, name, r) => if !x.ok { x } else { math_j(name, x.val, bs_ev(nodes, r, x.st)) },
+        K::MathJ2(name, a) => math_j(name, a, x),
         K::Body(nodes, rest) => if !x.ok { x } else if x.st.ret { x } else { bs_body(nodes, rest, x.st) },
         K::List(nodes, rest) => if !x.ok { x } else if x.st.brk || x.st.ret { x } else { bs_list(nodes, rest, x.st) },
         K::ExprStmt(nodes, e) => if !x.ok { x }
@@ -591,9 +605,46 @@ pub proof fn lemma_step_call(nodes: Seq<Node>, n: usize, name: Seq<u8>, args: Se
     }
 }
 
-/// A call of a function that is not defined.
+/// A call of `s`, `c`, `a`, `l` or `e` with the math library: its frame applied to the argument.
+pub proof fn lemma_step_call_math1(nodes: Seq<Node>, n: usize, name: Seq<u8>, args: Seq<Arg>, st: EState)
+    requires done(bs_ev_node(nodes, n, st)), n < nodes.len(), nodes[n as int] == Node::Call(name, args), find_func(st.funcs, name) is None,
+        st.mathlib, is_math1(name, args),
+    ensures bs_ev_node(nodes, n, st) == apply(K::Math1(name), bs_ev(nodes, args[0].expr, st)),
+{
+    let f = lemma_ev_node_fuel(nodes, n, st);
+    assert(ev_node(nodes, n, st, f) == ev_call(nodes, name, args, st, (f - 1) as u64));
+    assert(f >= 2);
+    assert(ev_call(nodes, name, args, st, (f - 1) as u64) == ev_math1(nodes, name, args[0].expr, st, (f - 2) as u64));
+    assert(f >= 3);
+    assert(done(ev(nodes, args[0].expr, st, (f - 3) as u64)));
+    lemma_bs_ev(nodes, args[0].expr, st, (f - 3) as u64);
+}
+
+/// A call of `j` with the math library: its frame applied to the first argument.
+pub proof fn lemma_step_call_math2(nodes: Seq<Node>, n: usize, name: Seq<u8>, args: Seq<Arg>, st: EState)
+    requires done(bs_ev_node(nodes, n, st)), n < nodes.len(), nodes[n as int] == Node::Call(name, args), find_func(st.funcs, name) is None,
+        st.mathlib, !is_math1(name, args), is_math2(name, args),
+    ensures bs_ev_node(nodes, n, st) == apply(K::MathJ1(nodes, name, args[1].expr), bs_ev(nodes, args[0].expr, st)),
+{
+    let f = lemma_ev_node_fuel(nodes, n, st);
+    assert(ev_node(nodes, n, st, f) == ev_call(nodes, name, args, st, (f - 1) as u64));
+    assert(f >= 2);
+    assert(ev_call(nodes, name, args, st, (f - 1) as u64) == ev_math2(nodes, name, args[0].expr, args[1].expr, st, (f - 2) as u64));
+    assert(f >= 3);
+    let g = (f - 3) as u64;
+    let a = ev(nodes, args[0].expr, st, g);
+    assert(done(a));
+    lemma_bs_ev(nodes, args[0].expr, st, g);
+    if a.ok {
+        assert(done(ev(nodes, args[1].expr, a.st, g)));
+        lemma_bs_ev(nodes, args[1].expr, a.st, g);
+    }
+}
+
+/// A call of a function that is not defined (and, with the math library, not one of it).
 pub proof fn lemma_step_call_undefined(nodes: Seq<Node>, n: usize, name: Seq<u8>, args: Seq<Arg>, st: EState)
     requires done(bs_ev_node(nodes, n, st)), n < nodes.len(), nodes[n as int] == Node::Call(name, args), find_func(st.funcs, name) is None,
+        !(st.mathlib && (is_math1(name, args) || is_math2(name, args))),
     ensures bs_ev_node(nodes, n, st) == er_err(st, msg_undefined_function(name)),
 {
     let f = lemma_ev_node_fuel(nodes, n, st);

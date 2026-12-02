@@ -19,6 +19,8 @@ pub enum NumErr {
     ExponentTooLarge,
     ScaleTooLarge,
     NegativeSqrt,
+    /// `-l`: an argument of `e` or `j` whose integer part is too large.
+    MathArgumentTooLarge,
 }
 
 /// A number or an arithmetic error.

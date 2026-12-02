@@ -24,7 +24,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 8 | 5 | 0 | 0 | 0 | 0 |
 | `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `bc_spec` | specification | 28 | 0 | 0 | 0 | 0 | 0 | 6 | 271 | 0 | 0 |
+| `bc_spec` | specification | 28 | 0 | 7 | 0 | 0 | 0 | 6 | 291 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
 ## Functions outside Verus
@@ -298,6 +298,13 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_core` | `trusted_std::<FunctionDefasClone>::clone` | `crates/bc_core/src/trusted_std.rs` | `assume_specification` |  |
 | `bc_core` | `trusted_std::axiom_string_obeys_cmp` | `crates/bc_core/src/trusted_std.rs` | axiom |  |
 | `bc_core` | `trusted_std::axiom_string_view_injective` | `crates/bc_core/src/trusted_std.rs` | axiom |  |
+| `bc_spec` | `trusted_math_exec::exec_math_call` | `crates/bc_spec/src/trusted_math_exec.rs` | `external_body` with a contract |  |
+| `bc_spec` | `trusted_reals::atan_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
+| `bc_spec` | `trusted_reals::bessel_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
+| `bc_spec` | `trusted_reals::cos_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
+| `bc_spec` | `trusted_reals::exp_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
+| `bc_spec` | `trusted_reals::ln_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
+| `bc_spec` | `trusted_reals::sin_r` | `crates/bc_spec/src/trusted_reals.rs` | uninterpreted spec |  |
 
 ## Partial correctness
 

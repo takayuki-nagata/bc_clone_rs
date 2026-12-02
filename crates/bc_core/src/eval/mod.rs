@@ -209,6 +209,7 @@ pub(crate) open spec fn r_output(out: WrappedStdout, err: ErrWriter, st: EState)
 /// The whole evaluator state corresponds to the specification's `EState` (without `-l`).
 pub(crate) open spec fn r_state(e: Evaluator, st: EState) -> bool {
     &&& !e.math_enabled
+    &&& e.math_enabled == st.mathlib
     &&& r_vars(e.variables@, st.vars)
     &&& r_arrays(e.arrays@, st.arrays)
     &&& r_funcs(e.functions@, st.funcs)
@@ -707,7 +708,7 @@ impl Evaluator {
             r.extension_policy == ExtensionPolicy::Allow,
             (!math_enabled && out_log(&stdout_writer) == Seq::<u8>::empty() && out_col(&stdout_writer) == 0
                 && err_log(&stderr_writer) == Seq::<u8>::empty())
-                ==> crate::driver::r_top(r, bc_spec::top::initial(max_depth as u64, out_left(&stdout_writer))),
+                ==> crate::driver::r_top(r, bc_spec::top::initial(max_depth as u64, out_left(&stdout_writer), false)),
     {
         let r = Self {
             variables: BTreeMap::new(),
@@ -777,7 +778,7 @@ impl Evaluator {
         self.extension_policy = policy;
         self.scale = crate::verified_kernels::verified_cli_initial_scale(self.math_enabled);
         proof {
-            if crate::driver::r_top(e0, bc_spec::top::initial(e0.max_eval_depth as u64, out_left(&e0.stdout_writer))) {
+            if crate::driver::r_top(e0, bc_spec::top::initial(e0.max_eval_depth as u64, out_left(&e0.stdout_writer), false)) {
                 crate::driver::lemma_set_limit(e0, e0.max_eval_depth as u64, out_left(&e0.stdout_writer), max_depth, max_eval_depth);
             }
         }
@@ -786,7 +787,7 @@ impl Evaluator {
     /// The evaluator corresponds to the specification's initial state for its evaluation limit
     /// (without `-l`), and its nesting limit is below `usize::MAX - 2`.
     pub closed spec fn is_initial_state(self) -> bool {
-        &&& crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view()))
+        &&& crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), false))
         &&& self.max_depth < usize::MAX - 2
     }
 
@@ -814,7 +815,7 @@ impl Evaluator {
     /// The definitions of the views above, for the driver.
     pub(crate) proof fn lemma_views(self)
         ensures
-            self.is_initial_state() == (crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view()))
+            self.is_initial_state() == (crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), false))
                 && self.max_depth < usize::MAX - 2),
             self.settings_view() == (self.extension_policy, self.max_depth, self.max_eval_depth),
             self.out_view() == out_log(&self.stdout_writer),

@@ -259,7 +259,47 @@ pub proof fn lemma_ev_call_mono(nodes: Seq<Node>, name: Seq<u8>, args: Seq<Arg>,
                     }
                 }
             },
-            None => {},
+            None => {
+                let f1 = (f - 1) as u64;
+                let g1 = (g - 1) as u64;
+                if st.mathlib && is_math1(name, args) {
+                    lemma_ev_math1_mono(nodes, name, args[0].expr, st, f1, g1);
+                } else if st.mathlib && is_math2(name, args) {
+                    lemma_ev_math2_mono(nodes, name, args[0].expr, args[1].expr, st, f1, g1);
+                }
+            },
+        }
+    }
+}
+
+pub proof fn lemma_ev_math1_mono(nodes: Seq<Node>, name: Seq<u8>, e: usize, st: EState, f: u64, g: u64)
+    requires
+        f <= g,
+        done(ev_math1(nodes, name, e, st, f)),
+    ensures
+        ev_math1(nodes, name, e, st, g) == ev_math1(nodes, name, e, st, f),
+    decreases f,
+{
+    if f > 0 {
+        lemma_ev_mono(nodes, e, st, (f - 1) as u64, (g - 1) as u64);
+    }
+}
+
+pub proof fn lemma_ev_math2_mono(nodes: Seq<Node>, name: Seq<u8>, l: usize, r: usize, st: EState, f: u64, g: u64)
+    requires
+        f <= g,
+        done(ev_math2(nodes, name, l, r, st, f)),
+    ensures
+        ev_math2(nodes, name, l, r, st, g) == ev_math2(nodes, name, l, r, st, f),
+    decreases f,
+{
+    if f > 0 {
+        let f1 = (f - 1) as u64;
+        let g1 = (g - 1) as u64;
+        lemma_ev_mono(nodes, l, st, f1, g1);
+        let a = ev(nodes, l, st, f1);
+        if a.ok {
+            lemma_ev_mono(nodes, r, a.st, f1, g1);
         }
     }
 }

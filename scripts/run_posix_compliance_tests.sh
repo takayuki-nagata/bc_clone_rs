@@ -36,7 +36,7 @@ check() {
         out="${out%x}"
         err="$(cat "$WORK_DIR/err")"
         # The executable specification (BC_BIN=target/bc_spec_oracle) exits with 125 on input it
-        # does not model, such as -l.
+        # does not model, such as a call of a -l function.
         if [ "$code" -eq 125 ] && [[ "$err" == *"not modeled"* ]]; then
             SKIPPED=$((SKIPPED + 1))
             continue
