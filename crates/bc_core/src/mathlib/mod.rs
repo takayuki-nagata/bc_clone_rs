@@ -63,6 +63,8 @@ pub use bessel::bc_bessel;
 pub use exp::{EXP_ARG_MAX, bc_exp};
 pub use ln::bc_ln;
 pub use sincos::{bc_cos, bc_sin};
+#[cfg(verus_keep_ghost)]
+pub use {ball::bcnum_real, bessel::bessel_order};
 
 // The submodules share their items through `use super::*`. Outside Verus some of these globs
 // bring in nothing that is not also `pub use`d above.
@@ -116,46 +118,82 @@ pub(crate) fn int_digits(x: &BCNum) -> u64
 
 verus! {
 
-/// The result `r` of `-l`'s function `name` (its bytes) is correct for the arguments `a` (and
-/// `b` for `j`): the exact value truncated toward zero at `r.scale` digits (for `l` with
-/// a <= 0, GNU's 1 − 10^scale). This is what `bc_sin`, …, `bc_bessel` ensure.
-pub open spec fn math_result(name: Seq<u8>, a: BCNum, b: BCNum, r: BCNum) -> bool {
-    let p = spec_num::pow10(r.scale as nat);
-    let pr = p as real;
-    let c = big_view(&r.coeff);
-    if name == seq![115u8] {
-        c == trunc_r(sin_r(bcnum_real(&a)) * pr)
-    } else if name == seq![99u8] {
-        c == trunc_r(cos_r(bcnum_real(&a)) * pr)
-    } else if name == seq![97u8] {
-        c == trunc_r(atan_r(bcnum_real(&a)) * pr)
-    } else if name == seq![108u8] {
-        if big_view(&a.coeff) > 0 {
-            c == trunc_r(ln_r(bcnum_real(&a)) * pr)
-        } else {
-            c == (1 - p) * p
-        }
-    } else if name == seq![101u8] {
-        c == trunc_r(exp_r(bcnum_real(&a)) * pr)
-    } else if name == seq![106u8] {
-        c == trunc_r(bessel_int_r(bessel_order(&a), bcnum_real(&b)) * pr)
-    } else {
-        false
+/// The integer part of |x|.
+pub open spec fn abs_int(x: &BCNum) -> int {
+    abs_i(big_view(&x.coeff)) / spec_num::pow10(x.scale as nat)
+}
+
+/// `e(x)` returns 0 without computing: x <= −2.3026·(scale + 1).
+pub open spec fn exp_tiny(x: &BCNum, scale: nat) -> bool {
+    big_view(&x.coeff) < 0 && (-big_view(&x.coeff)) * 10000 >= 23026 * (scale + 1) * spec_num::pow10(x.scale as nat)
+}
+
+/// `e(x)` rejects its argument (`MathArgumentTooLarge`).
+pub open spec fn exp_rejects(x: &BCNum, scale: nat) -> bool {
+    !exp_tiny(x, scale) && abs_int(x) > EXP_ARG_MAX
+}
+
+/// `j(n, x)` returns 0 without computing: |n| >= 3·⌈|x|⌉ and |n| >= 4·(scale + 1).
+pub open spec fn bessel_tiny(n: &BCNum, x: &BCNum, scale: nat) -> bool {
+    let na = abs_i(bessel::bessel_order(n));
+    let p = spec_num::pow10(x.scale as nat);
+    na >= 3 * ((abs_i(big_view(&x.coeff)) + p - 1) / p) && na >= 4 * (scale + 1)
+}
+
+/// `j(n, x)` rejects its arguments (`MathArgumentTooLarge`): an order outside `i64` (above
+/// `i64::MIN`), or a non-zero `x` whose integer part exceeds `EXP_ARG_MAX`.
+pub open spec fn bessel_rejects(n: &BCNum, x: &BCNum, scale: nat) -> bool {
+    !bessel_tiny(n, x, scale) && (bessel::bessel_order(n) <= i64::MIN || bessel::bessel_order(n) > i64::MAX
+        || (big_view(&x.coeff) != 0 && abs_int(x) > EXP_ARG_MAX))
+}
+
+/// The result `res` of `-l`'s function `name` at `a` (and `b`) is the specification's
+/// `math_call` with `s` digits: the same value, the same rejection of the arguments, or the
+/// error with which the function gave up at its largest working precision.
+pub open spec fn math_matches(res: Result<BCNum, RuntimeError>, name: Seq<u8>, a: bc_spec::num::Num, b: bc_spec::num::Num, s: u32) -> bool {
+    match res {
+        Ok(v) => match bc_spec::reals::math_call(name, a, b, s) {
+            bc_spec::power::NumRes::Ok(w) => v.scale == s && big_view(&v.coeff) == bc_spec::num::num_coeff(w)
+                && bc_spec::num::wf_num(w) && w.scale == s,
+            _ => false,
+        },
+        Err(RuntimeError::MathPrecisionExhausted) => true,
+        Err(RuntimeError::MathArgumentTooLarge) => bc_spec::reals::math_call(name, a, b, s)
+            == bc_spec::power::NumRes::Err(bc_spec::power::NumErr::MathArgumentTooLarge),
+        Err(_) => false,
     }
 }
 
-/// `r` is a correct result of `-l`'s function `name` for some argument values.
-pub open spec fn math_ok(name: Seq<u8>, r: BCNum) -> bool {
-    exists|a: BCNum, b: BCNum| #[trigger] math_result(name, a, b, r)
+/// The real value, the integer part and the shortcut of `e` of a production number are those of
+/// the specification's number it corresponds to.
+pub proof fn lemma_r_num_math(x: &BCNum, a: bc_spec::num::Num, scale: u32)
+    requires
+        crate::refine::r_num(*x, a),
+    ensures
+        bcnum_real(x) == bc_spec::reals::num_real(a),
+        abs_int(x) == bc_spec::reals::abs_int(a),
+        exp_tiny(x, scale as nat) == bc_spec::reals::exp_tiny(a, scale),
+        exp_rejects(x, scale as nat) == (!bc_spec::reals::exp_tiny(a, scale) && bc_spec::reals::abs_int(a) > bc_spec::reals::exp_arg_max()),
+        big_view(&x.coeff) == bc_spec::num::num_coeff(a),
+{
+    bc_spec::reals::lemma_abs_coeff(a);
 }
 
-/// A witness for `math_ok`.
-pub proof fn lemma_math_ok(name: Seq<u8>, a: BCNum, b: BCNum, r: BCNum)
+/// The order, the shortcut and the rejection of `j` of production numbers are those of the
+/// specification's numbers they correspond to.
+pub proof fn lemma_r_num_bessel(n: &BCNum, x: &BCNum, a: bc_spec::num::Num, b: bc_spec::num::Num, scale: u32)
     requires
-        math_result(name, a, b, r),
+        crate::refine::r_num(*n, a),
+        crate::refine::r_num(*x, b),
     ensures
-        math_ok(name, r),
+        bessel::bessel_order(n) == bc_spec::reals::bessel_order_of(a),
+        bcnum_real(x) == bc_spec::reals::num_real(b),
+        bessel_tiny(n, x, scale as nat) == bc_spec::reals::bessel_tiny(a, b, scale),
+        bessel_rejects(n, x, scale as nat) == (!bc_spec::reals::bessel_tiny(a, b, scale) && (bc_spec::reals::bessel_order_too_large(a)
+            || (bc_spec::num::num_coeff(b) != 0 && bc_spec::reals::abs_int(b) > bc_spec::reals::exp_arg_max()))),
 {
+    bc_spec::reals::lemma_abs_coeff(a);
+    bc_spec::reals::lemma_abs_coeff(b);
 }
 
 } // verus!

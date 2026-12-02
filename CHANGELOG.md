@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-Without `-l`, the execution of every input unit after parsing is now proved with Verus to refine
-an executable formal specification of `bc`, and each `-l` function is proved to return the exact
-value truncated toward zero at `scale`. The lexer, the parser and the unit splitting are proved too.
-`bc_clone` runs files, piped input and interactive input one proved step at a time, and without
-`-l` its exit status follows from proved steps, given an evaluator in the initial state; the loops of the
-front ends themselves are not proved. AGENTS.md lists what the proofs assume.
+The execution of every input unit after parsing, with or without `-l`, is now proved with Verus
+to refine an executable formal specification of `bc`, and each `-l` function is proved to return
+the exact value truncated toward zero at `scale`. The lexer, the parser and the unit splitting are
+proved too. `bc_clone` runs files, piped input and interactive input one proved step at a time,
+and its exit status follows from proved steps, given an evaluator in the initial state; the loops
+of the front ends themselves are not proved. Only a `-l` function that gives up at its largest
+working precision leaves the model, as memory exhaustion does. AGENTS.md lists what the proofs
+assume.
 
 ### Changed
 - **`bc_clone` reads its arguments as bytes.** A file name or an option that is not UTF-8 made
@@ -83,6 +85,16 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   number to decimal text (`length(2^3000000)`: five times as fast).
 
 ### Verification
+- **The refinement theorems cover `-l`.** A call of `s`, `c`, `a`, `l`, `e` or `j` is proved
+  to give the specification's value of the function (the exact value truncated toward zero) or
+  its argument error, and the theorems of `InputRun` (`bc_clone -l`), `Session` (the C API and
+  Wasm with the math library) and `SerialRepl` (the serial REPLs, which always load it) now
+  apply with it. The argument checks of `e` and `j`, including the results returned as 0
+  without computation, are proved to be exactly the specification's. The one exception is the
+  limit of Ziv's loop (a working precision of 3·10^9 digits): a function that reaches it
+  reports `argument too large` as before, but the run leaves the model there
+  (`docs/COMPATIBILITY.md` §3.4). A `Session` whose evaluator is new now has the theorem
+  whatever its `scale` (`Evaluator::is_fresh_state`). Behavior is unchanged.
 - The serial REPLs of Zephyr and the M5Stamp C3 share the new `bc_core::SerialRepl`, which owns
   the evaluator and is verified against a new part of the specification, `bc_spec::serial`, a
   function of the bytes typed (editing, Ctrl-C, prompts, `quit`; `docs/COMPATIBILITY.md` §3.1).
@@ -90,8 +102,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   line, what each byte echoes, the line being typed, the units a line completes (their text
   and first line, kept for `run`) and the end of the REPL are proved to be the
   specification's; a line's echo is written before its unit runs. With an evaluator in
-  the initial state, so is the evaluation, but both REPLs load the math library, which the
-  refinement theorem does not cover yet. The two copies of the editing loop in the front ends
+  the initial state, so is the evaluation, math library included. The two copies of the editing loop in the front ends
   are gone; they now only read the console and write what `SerialRepl` returns. Behavior is
   unchanged.
 - `bc_clone`'s interactive standard input runs through `InputRun` as well, as an input given
@@ -102,8 +113,8 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   each line that `read_until` returns keeps it for the next one). The loop that reads the lines is not proved.
   Behavior is unchanged.
 - The C API's and Wasm's sessions and one-shot evaluations run through the new
-  `bc_core::Session`, which owns the evaluator and is verified: without `-l`, if the evaluator
-  began in the initial state, each input moves it as the specification's `run_units` does on
+  `bc_core::Session`, which owns the evaluator and is verified: if the evaluator
+  began in the initial state (up to its `scale`), each input moves it as the specification's `run_units` does on
   that input (output, diagnostics, failures and `quit`, which ends only that input), and setting
   the scale, the extension policy or the nesting limits between inputs changes only what it
   sets. Behavior is unchanged; Wasm's `BcSession::eval` no longer calls `clear_quit`, which had
@@ -135,7 +146,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   was called: a later change to `Evaluator::max_eval_depth` no longer takes effect during the run.
 - `bc_clone` runs its inputs through the new `bc_core::InputRun`, which is verified: it starts
   each input, runs its next unit, decides when the input has ended or `quit` stops the run, and
-  gives the exit status. Its theorem states that, without `-l`, once the last input has ended,
+  gives the exit status. Its theorem states that, once the last input has ended,
   the output, the diagnostics and the exit status are those of the specification's `run` on the
   inputs (unless that leaves its model), if the evaluator
   began in the initial state and nothing else touched it (the new verified `Evaluator::configure` keeps it for
@@ -247,7 +258,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   verified kernel `verified_zephyr_repl_action`, which proves that a backspace is chosen only for
   a non-empty line and a character is appended only below the line limit. The Verus design models of the C-FFI copy (covered by the
   Kani harness on the production `write_c_string`) and of the Zephyr line editor were removed.
-- The parsing of an input is proved against the specification, so that without `-l` the theorem now
+- The parsing of an input is proved against the specification, so that the theorem now
   covers `Evaluator::run_source`, and `bc_clone`'s run over its inputs (`InputRun`):
   the lexer (`tokenize`), the parser (`parse_unit`), the unit splitting (`split_units`) and each unit
   (`run_unit`). The front ends' loops over lines and files remain unproved (`AGENTS.md`).
@@ -276,7 +287,7 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
 - **Evaluator.** Expression evaluation, statement execution, function calls and the execution of
   an input unit (`Evaluator::run_parsed`: `-w`/`-s` diagnostics, syntax and runtime diagnostics,
   `quit`, whether the unit failed) refine the specification for every program the parser builds,
-  without `-l` (partial correctness).
+  with or without `-l` (partial correctness).
   `Evaluator::new` and the public setters are proved to establish and keep the invariant that
   these theorems assume.
 - **Math library.** Verus proves, over the reals, that the ball operations contain their exact
@@ -412,7 +423,8 @@ front ends themselves are not proved. AGENTS.md lists what the proofs assume.
   conversion. Lowercase letters read as uppercase; the result for characters that cannot appear
   in a constant is unspecified (they used to read as 0).
 - The new `RuntimeError::MathArgumentTooLarge` is reported as `argument too large` (see
-  Math library).
+  Math library), and so is the new `RuntimeError::MathPrecisionExhausted`, returned by a `-l`
+  function that reached its largest working precision.
 - Operators in the syntax tree are enums instead of strings: `Expr::BinaryOp(BinOp, …)`,
   `RelationalOp(RelOp, …)`, `AssignOp(AssignOp, …)` (`Assign` or `Compound(BinOp)`),
   `Negate(…)` instead of `UnaryOp(char, …)`, and `Update(increment, prefix, target)` instead of

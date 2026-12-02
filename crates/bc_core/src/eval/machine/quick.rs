@@ -195,7 +195,7 @@ impl Evaluator {
                 if !done(x) { lemma_apply_not_done(K::Depth(st.depth), x); }
                 if r is Ok {
                     lemma_r_state_depth(mid, *self, x.st);
-                } else {
+                } else if !gave_up(r->Err_0) {
                     lemma_r_state_depth(mid, *self, with_depth(x.st, mid.eval_depth as u64));
                     assert(with_depth(with_depth(x.st, mid.eval_depth as u64), d as u64) == with_depth(x.st, d as u64));
                 }
@@ -465,7 +465,7 @@ impl Evaluator {
                 if !done(x) { lemma_apply_not_done(K::Depth(st.depth), x); }
                 if r is Ok {
                     lemma_r_state_depth(mid, *self, x.st);
-                } else {
+                } else if !gave_up(r->Err_0) {
                     lemma_r_state_depth(mid, *self, with_depth(x.st, mid.eval_depth as u64));
                     assert(with_depth(with_depth(x.st, mid.eval_depth as u64), d as u64) == with_depth(x.st, d as u64));
                 }

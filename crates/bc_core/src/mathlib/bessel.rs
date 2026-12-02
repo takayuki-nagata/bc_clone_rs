@@ -379,6 +379,10 @@ pub fn bc_bessel(n_num: &BCNum, x: &BCNum, global_scale: usize) -> (r: Result<BC
         x.scale <= MAX_VERIFIED_SCALE,
         global_scale <= MAX_VERIFIED_SCALE,
     ensures
+        r is Err ==> r == Err::<BCNum, RuntimeError>(RuntimeError::MathPrecisionExhausted)
+            || r == Err::<BCNum, RuntimeError>(RuntimeError::MathArgumentTooLarge),
+        r == Err::<BCNum, RuntimeError>(RuntimeError::MathArgumentTooLarge) <==> bessel_rejects(n_num, x, global_scale as nat),
+        bessel_tiny(n_num, x, global_scale as nat) ==> r is Ok && big_view(&r->Ok_0.coeff) == 0,
         r is Ok ==> r->Ok_0.scale == global_scale && big_view(&r->Ok_0.coeff) == trunc_r(
             bessel_int_r(bessel_order(n_num), bcnum_real(x)) * (spec_num::pow10(
                 global_scale as nat,

@@ -159,7 +159,36 @@ pub proof fn lemma_nat_mag(n: nat)
         lemma_nat_mag(n / 10);
         let s = nat_mag(n);
         assert(s.drop_first() =~= nat_mag(n / 10));
+        assert(s[0] == (n % 10) as u8);
+        assert(wf_mag(s)) by {
+            assert forall|i: int| 0 <= i < s.len() implies s[i] <= 9 by {
+                if i > 0 { assert(s[i] == nat_mag(n / 10)[i - 1]); }
+            }
+        }
     }
+}
+
+/// `num_of(c, scale)` is a well-formed number with coefficient `c`.
+pub proof fn lemma_num_of(c: int, scale: u32)
+    ensures
+        wf_num(num_of(c, scale)),
+        num_coeff(num_of(c, scale)) == c,
+        num_of(c, scale).scale == scale,
+{
+    let m: nat = (if c < 0 { -c } else { c }) as nat;
+    lemma_nat_mag(m);
+    lemma_is_zero_mag(nat_mag(m));
+}
+
+/// The magnitude of a well-formed number is the absolute value of its coefficient.
+pub proof fn lemma_abs_coeff(a: Num)
+    requires
+        wf_num(a),
+    ensures
+        mag_val(a.mag) >= 0,
+        mag_val(a.mag) == (if num_coeff(a) < 0 { -num_coeff(a) } else { num_coeff(a) }),
+{
+    lemma_mag_bounds(a.mag);
 }
 
 } // verus!

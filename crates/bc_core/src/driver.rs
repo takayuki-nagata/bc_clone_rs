@@ -14,7 +14,9 @@ use crate::error::BcError;
 use crate::error::RuntimeError;
 use crate::eval::Evaluator;
 #[cfg(verus_keep_ghost)]
-use crate::eval::{err_log, lemma_inv_frame, out_col, out_log, r_state, r_unit, same_but_err};
+use crate::eval::{
+    err_log, gave_up, lemma_inv_frame, out_col, out_log, r_state, r_unit, same_but_err,
+};
 use crate::format::push_dec;
 use crate::parser::{Code, ExtensionPolicy, ascii_string, parse_unit_ref};
 #[cfg(verus_keep_ghost)]
@@ -136,10 +138,10 @@ pub(crate) open spec fn r_opts(e: Evaluator, opts: Options) -> bool {
     r_settings(e.extension_policy, e.max_depth, e.max_eval_depth, opts)
 }
 
-/// The options of the specification are this extension policy and these nesting limits, without
-/// the math library.
+/// The options of the specification are this extension policy and these nesting limits. Whether
+/// the math library is loaded is the state's (`r_state`); the options' only decides the initial
+/// state of `run`, which `start_state` takes from them.
 pub(crate) open spec fn r_settings(policy: ExtensionPolicy, max_depth: usize, max_eval_depth: usize, opts: Options) -> bool {
-    &&& !opts.mathlib
     &&& opts.reject_extensions == (policy == ExtensionPolicy::Reject)
     &&& opts.warn_extensions == (policy == ExtensionPolicy::Warn)
     &&& opts.max_depth == max_depth as u64
@@ -391,13 +393,14 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "three of them are the Ghost arguments of the refinement proof"
     )]
-    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &[u8], first_line: usize, policy: ExtensionPolicy, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: UnitOutcome)
+    pub(crate) fn run_parsed(&mut self, parsed: Result<Vec<usize>, BcError>, ext: &Vec<(usize, String)>, code: Code, source: &[u8], first_line: usize, policy: ExtensionPolicy, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(p): Ghost<SpecParse>) -> (r: (UnitOutcome, Ghost<bool>))
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
-            (r_top(*old(self), rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && opts.max_eval_depth == eval_limit as u64 && r_parsed(parsed, ext@, code, p))
-                ==> r_outcome(r, *final(self), rs, run_parse_result(opts, rs, source@, first_line as u64, p)),
+            r.1@ ==> r.0 == UnitOutcome::Failed,
+            (r_top(*old(self), rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && opts.max_eval_depth == eval_limit as u64 && r_parsed(parsed, ext@, code, p) && !r.1@)
+                ==> r_outcome(r.0, *final(self), rs, run_parse_result(opts, rs, source@, first_line as u64, p)),
     {
         let ghost hyp = r_top(*self, rs.st) && opts.reject_extensions == (policy == ExtensionPolicy::Reject) && opts.max_eval_depth == eval_limit as u64 && r_parsed(parsed, ext@, code, p);
         let ghost first = first_line as u64;
@@ -432,7 +435,7 @@ impl Evaluator {
                     lemma_r_top(*self, st1, 0);
                 }
             }
-            return UnitOutcome::Failed;
+            return (UnitOutcome::Failed, Ghost(false));
         }
         match parsed {
             Ok(stmts) => {
@@ -452,15 +455,18 @@ impl Evaluator {
                                 lemma_r_top(*self, x.st, x.st.depth);
                             }
                         }
-                        UnitOutcome::Completed
+                        (UnitOutcome::Completed, Ghost(false))
                     },
                     Err(BcError::Runtime { kind, func }) => {
+                        // A `-l` function that gave up at its largest working precision leaves the
+                        // model (`gave_up`): the diagnostic is written as for any other error.
+                        let ghost escaped = gave_up(BcError::Runtime { kind, func });
                         self.clear_flags();
                         let ghost e2 = *self;
                         self.write_runtime_diag(&kind, &func);
                         self.flush_stderr();
                         proof {
-                            if hyp && !rs2.not_modeled {
+                            if hyp && !rs2.not_modeled && !escaped {
                                 assert(!p.err.out_of_fuel && p.ok);
                                 assert(done(x));
                                 assert(r_state(e1, st1));
@@ -471,7 +477,7 @@ impl Evaluator {
                                 lemma_r_top(*self, with_err(st2, bytes_add(st2.err, bc_spec::top::runtime_diag(x.err))), 0);
                             }
                         }
-                        UnitOutcome::Failed
+                        (UnitOutcome::Failed, Ghost(escaped))
                     },
                     Err(BcError::OutputFailed) => {
                         self.clear_flags();
@@ -485,14 +491,14 @@ impl Evaluator {
                                 lemma_r_top(*self, with_flags(x.st, false, false, x.st.ret_val), 0);
                             }
                         }
-                        UnitOutcome::OutputFailed
+                        (UnitOutcome::OutputFailed, Ghost(false))
                     },
-                    Err(BcError::Quit) => UnitOutcome::Quit,
+                    Err(BcError::Quit) => (UnitOutcome::Quit, Ghost(false)),
                     Err(BcError::Syntax { line, message, .. }) => {
                         // Not produced by execution.
                         self.write_syntax_diag(source, first_line, line, &message);
                         self.flush_stderr();
-                        UnitOutcome::Failed
+                        (UnitOutcome::Failed, Ghost(false))
                     },
                 }
             },
@@ -502,7 +508,7 @@ impl Evaluator {
                         lemma_r_top(*self, st1, 0);
                     }
                 }
-                UnitOutcome::Quit
+                (UnitOutcome::Quit, Ghost(false))
             },
             Err(BcError::Syntax { line, message, .. }) => {
                 self.write_syntax_diag(source, first_line, line, &message);
@@ -512,17 +518,17 @@ impl Evaluator {
                         lemma_r_top(*self, with_err(st1, bc_spec::eval::bytes_push(bytes_add(bytes_add(st1.err, at_line(src, first, p.err.line)), p.err.msg), 10u8)), 0);
                     }
                 }
-                UnitOutcome::Failed
+                (UnitOutcome::Failed, Ghost(false))
             },
             Err(BcError::Runtime { kind, func }) => {
                 // Not produced by the parser.
                 self.clear_flags();
                 self.write_runtime_diag(&kind, &func);
                 self.flush_stderr();
-                UnitOutcome::Failed
+                (UnitOutcome::Failed, Ghost(false))
             },
             // Not produced by the parser.
-            Err(BcError::OutputFailed) => UnitOutcome::OutputFailed,
+            Err(BcError::OutputFailed) => (UnitOutcome::OutputFailed, Ghost(false)),
         }
     }
 }
@@ -537,14 +543,15 @@ impl Evaluator {
     /// lowered to one that is still out of reach; the evaluation limit `eval_limit` is stored in
     /// the evaluator as given when the unit starts.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &[u8], first_line: usize, policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: UnitOutcome)
+    pub(crate) fn run_unit_ref(&mut self, unit: &[u8], source: &[u8], first_line: usize, policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>, Ghost(u): Ghost<SpecUnit>) -> (r: (UnitOutcome, Ghost<bool>))
         requires
             old(self).inv(),
         ensures
             final(self).inv(),
+            r.1@ ==> r.0 == UnitOutcome::Failed,
             (r_top(*old(self), rs.st) && r_settings(policy, limit, eval_limit, opts) && u.line == first_line as u64 && u.text == unit@
-                && limit < usize::MAX - 2)
-                ==> r_outcome(r, *final(self), rs, spec_run_unit(opts, rs, source@, u)),
+                && limit < usize::MAX - 2 && !r.1@)
+                ==> r_outcome(r.0, *final(self), rs, spec_run_unit(opts, rs, source@, u)),
     {
         if !verified_unit_within_limit(unit.len()) {
             let ghost e0 = PState { cur: 0usize, depth: 0u64, last_line: 1u64, loop_depth: 0u64, in_function: false, ext: seq![], nodes: bc_spec::eval::arena_empty() };
@@ -1130,14 +1137,14 @@ pub(crate) open spec fn r_step_pre(e: Evaluator, policy: ExtensionPolicy, limit:
 }
 
 /// The theorem of a step: `None` at the end of the units, and otherwise the outcome of the first
-/// unit.
-pub(crate) open spec fn r_step(r: Option<UnitOutcome>, e0: Evaluator, e: Evaluator, rest0: Seq<Unit>, rest: Seq<Unit>, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState, src: Seq<u8>) -> bool {
+/// unit, unless that unit left the model (`escaped`: a `-l` function gave up).
+pub(crate) open spec fn r_step(r: Option<UnitOutcome>, escaped: bool, e0: Evaluator, e: Evaluator, rest0: Seq<Unit>, rest: Seq<Unit>, policy: ExtensionPolicy, limit: usize, eval_limit: usize, opts: Options, rs: RunState, src: Seq<u8>) -> bool {
     match r {
-        None => rest0.len() == 0 && rest.len() == 0 && e == e0,
+        None => rest0.len() == 0 && rest.len() == 0 && e == e0 && !escaped,
         Some(o) => {
             &&& rest0.len() > 0
             &&& rest == rest0.drop_first()
-            &&& r_step_pre(e0, policy, limit, eval_limit, opts, rs) ==> r_outcome(o, e, rs, spec_run_unit(opts, rs, src, rest0[0]))
+            &&& r_step_pre(e0, policy, limit, eval_limit, opts, rs) && !escaped ==> r_outcome(o, e, rs, spec_run_unit(opts, rs, src, rest0[0]))
         },
     }
 }
@@ -1145,52 +1152,56 @@ pub(crate) open spec fn r_step(r: Option<UnitOutcome>, e0: Evaluator, e: Evaluat
 impl Evaluator {
     /// `run_next_unit`: one step of the specification's `run_units` on the units not yet run.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    pub(crate) fn run_next_source_unit_ref(&mut self, units: &mut SourceUnits, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: (Option<UnitOutcome>, Ghost<bool>))
         requires
             old(self).inv(),
             old(units).inv(),
         ensures
             final(self).inv(),
             final(units).inv(),
-            r_step(r, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, eval_limit, opts, rs, source@),
+            r.1@ ==> r.0 == Some(UnitOutcome::Failed),
+            r_step(r.0, r.1@, *old(self), *final(self), old(units).rest(), final(units).rest(), policy, limit, eval_limit, opts, rs, source@),
     {
         self.run_next_unit_ref(units.text.as_slice(), &mut units.cur, source, policy, limit, eval_limit, Ghost(opts), Ghost(rs))
     }
 
     /// One step of the specification's `run_units` on the units of `text` not yet split off.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: Option<UnitOutcome>)
+    pub(crate) fn run_next_unit_ref(&mut self, text: &[u8], cur: &mut UnitCursor, source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: (Option<UnitOutcome>, Ghost<bool>))
         requires
             old(self).inv(),
             old(cur).inv(text@),
         ensures
             final(self).inv(),
             final(cur).inv(text@),
-            r_step(r, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, eval_limit, opts, rs, source@),
+            r.1@ ==> r.0 == Some(UnitOutcome::Failed),
+            r_step(r.0, r.1@, *old(self), *final(self), old(cur).rest(text@), final(cur).rest(text@), policy, limit, eval_limit, opts, rs, source@),
     {
         let ghost rest0 = cur.rest(text@);
         match cur.next_unit_ref(text) {
-            None => None,
+            None => (None, Ghost(false)),
             Some(u) => {
                 proof {
                     assert(rest0[0] == unit_of(u));
                     assert(rest0.drop_first() =~= cur.rest(text@));
                 }
                 let ghost su = unit_of(u);
-                Some(self.run_unit_ref(u.0.as_slice(), source, u.1, policy, limit, eval_limit, Ghost(opts), Ghost(rs), Ghost(su)))
+                let (o, escaped) = self.run_unit_ref(u.0.as_slice(), source, u.1, policy, limit, eval_limit, Ghost(opts), Ghost(rs), Ghost(su));
+                (Some(o), escaped)
             },
         }
     }
 
     /// `run_source`: the refinement theorem of one input. The error count is related only as far
     /// as it matters for the exit status, because the specification's count saturates.
-    pub(crate) fn run_source_ref(&mut self, text: &[u8], source: &[u8], Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
+    pub(crate) fn run_source_ref(&mut self, text: &[u8], source: &[u8], Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: (RunSummary, Ghost<bool>))
         requires
             old(self).inv(),
             text@.len() < usize::MAX - 2,
         ensures
             final(self).inv(),
-            r_source(r, *old(self), *final(self), opts, rs, source@, text@),
+            r.1@ ==> r.0.errors > 0,
+            !r.1@ ==> r_source(r.0, *old(self), *final(self), opts, rs, source@, text@),
     {
         let policy = self.extension_policy;
         let limit = self.max_depth;
@@ -1202,17 +1213,20 @@ impl Evaluator {
     /// nesting limits `limit` (syntax) and `eval_limit` (evaluation), until the end of the text
     /// or `quit`.
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
-    pub(crate) fn run_text_ref(&mut self, text: &[u8], source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: RunSummary)
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
+    pub(crate) fn run_text_ref(&mut self, text: &[u8], source: &[u8], policy: ExtensionPolicy, limit: usize, eval_limit: usize, Ghost(opts): Ghost<SpecOptions>, Ghost(rs): Ghost<SpecRun>) -> (r: (RunSummary, Ghost<bool>))
         requires
             old(self).inv(),
             text@.len() < usize::MAX - 2,
         ensures
             final(self).inv(),
-            r_text(r, *old(self), *final(self), policy, limit, eval_limit, opts, rs, source@, text@),
+            r.1@ ==> r.0.errors > 0,
+            !r.1@ ==> r_text(r.0, *old(self), *final(self), policy, limit, eval_limit, opts, rs, source@, text@),
     {
         let ghost src = source@;
         let ghost goal = run_units(opts, rs, src, split_units(text@));
-        let ghost hyp = r_text_pre(*self, policy, limit, eval_limit, opts, rs);
+        let ghost mut esc = false;
+        let ghost mut hyp = r_text_pre(*self, policy, limit, eval_limit, opts, rs);
         let mut units = UnitCursor::new();
         proof { units.lemma_fresh(text@); }
         let mut summary = RunSummary { errors: 0, quit: false, write_failed: false };
@@ -1223,7 +1237,8 @@ impl Evaluator {
                 self.inv(),
                 units.inv(text@),
                 !summary.quit && !summary.write_failed,
-                hyp == r_text_pre(*old(self), policy, limit, eval_limit, opts, rs),
+                hyp == (r_text_pre(*old(self), policy, limit, eval_limit, opts, rs) && !esc),
+                esc ==> summary.errors > 0,
                 goal == run_units(opts, rs, src, split_units(text@)),
                 src == source@,
                 done ==> units.rest(text@).len() == 0,
@@ -1234,7 +1249,12 @@ impl Evaluator {
         {
             let ghost rest0 = units.rest(text@);
             let ghost next = if rest0.len() > 0 { spec_run_unit(opts, cur, src, rest0[0]) } else { cur };
-            match self.run_next_unit_ref(text, &mut units, source, policy, limit, eval_limit, Ghost(opts), Ghost(cur)) {
+            let (step, escaped) = self.run_next_unit_ref(text, &mut units, source, policy, limit, eval_limit, Ghost(opts), Ghost(cur));
+            proof {
+                esc = esc || escaped@;
+                hyp = hyp && !escaped@;
+            }
+            match step {
                 None => {
                     done = true;
                 },
@@ -1265,7 +1285,7 @@ impl Evaluator {
                                     assert(next.errors == cur.errors);
                                 }
                             }
-                            return summary;
+                            return (summary, Ghost(esc));
                         },
                         UnitOutcome::OutputFailed => {
                             if summary.errors < usize::MAX {
@@ -1280,14 +1300,14 @@ impl Evaluator {
                                     assert(goal == next);
                                 }
                             }
-                            return summary;
+                            return (summary, Ghost(esc));
                         },
                     }
                     proof { if hyp && !goal.not_modeled { cur = next; } }
                 },
             }
         }
-        summary
+        (summary, Ghost(esc))
     }
 }
 
@@ -1337,10 +1357,16 @@ pub(crate) open spec fn r_source(r: RunSummary, e0: Evaluator, e: Evaluator, opt
 /// for that limit.
 pub(crate) proof fn lemma_set_limit(e: Evaluator, d: u64, left: Option<u64>, limit: usize, eval_limit: usize)
     requires
-        r_top(e, initial(d, left, false)),
+        r_top(e, initial_at(d, left, e.math_enabled, e.scale as u32)),
     ensures
-        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial(eval_limit as u64, left, false)),
+        r_top(Evaluator { max_depth: limit, max_eval_depth: eval_limit, ..e }, initial_at(eval_limit as u64, left, e.math_enabled, e.scale as u32)),
 {
+}
+
+/// The specification's initial state with the `scale` register set to `scale` (a front end's
+/// default scale, which it may set before the first input).
+pub open spec fn initial_at(d: u64, left: Option<u64>, mathlib: bool, scale: u32) -> EState {
+    EState { scale: scale, ..initial(d, left, mathlib) }
 }
 
 /// The state before the first input of `bc_clone` (the start of the specification's `run`), with
@@ -1352,7 +1378,7 @@ pub(crate) open spec fn start_state(opts: Options, left: Option<u64>) -> RunStat
 /// The specification's options for the settings of an evaluator.
 pub closed spec fn opts_of(e: Evaluator) -> Options {
     Options {
-        mathlib: false,
+        mathlib: e.math_enabled,
         reject_extensions: e.extension_policy == ExtensionPolicy::Reject,
         warn_extensions: e.extension_policy == ExtensionPolicy::Warn,
         max_depth: e.max_depth as u64,
@@ -1460,6 +1486,9 @@ pub struct InputRun {
     /// was started after the previous one ended, every line given was a line, and no unit was
     /// run outside.
     hyp: Ghost<bool>,
+    /// A unit left the model because a `-l` function gave up at its largest working precision,
+    /// while the theorem applied; it no longer does.
+    escaped: Ghost<bool>,
     inputs: Ghost<SpecInputs>,
     /// The specification's state after the units run so far.
     cur: Ghost<SpecRun>,
@@ -1480,6 +1509,14 @@ impl InputRun {
         &&& (self.open && !self.summary.stopped()) ==> !self.finished
         &&& self.by_lines ==> self.inputs@.len() > 0 && self.inputs@.last() == (Input { name: self.source@, text: self.seen@ })
         &&& self.finished ==> (self.summary.stopped() || self.rest_with(seq![]).len() == 0)
+        &&& self.hyp@ ==> !self.escaped@
+    }
+
+    /// Whether the theorem stopped applying because a `-l` function gave up at its largest
+    /// working precision (`gave_up`), the only way a unit run by `InputRun` leaves the model
+    /// besides the specification's own.
+    pub closed spec fn escaped_view(self) -> bool {
+        self.escaped@
     }
 
     /// The inputs started so far, with the current one as given so far.
@@ -1626,6 +1663,7 @@ impl InputRun {
         let ghost left = e.left_view();
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
+        let ghost no_escape = false;
         let ghost inputs = Seq::<Input>::empty();
         let ghost cur = start_state(opts, left);
         let ghost seen = Seq::<u8>::empty();
@@ -1644,6 +1682,7 @@ impl InputRun {
             opts: Ghost(opts),
             left: Ghost(left),
             hyp: Ghost(hyp),
+            escaped: Ghost(no_escape),
             inputs: Ghost(inputs),
             cur: Ghost(cur),
             seen: Ghost(seen),
@@ -1780,17 +1819,22 @@ impl InputRun {
     }
 
     /// Runs the unit `u` of the current input, which the specification takes as its next one.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
     fn run_taken_unit(&mut self, e: &mut Evaluator, u: (Vec<u8>, usize)) -> (r: UnitOutcome)
         requires
             old(e).inv(),
             !old(self).summary.stopped(),
+            old(self).hyp@ ==> !old(self).escaped@,
         ensures
             final(e).inv(),
-            *final(self) == (InputRun { summary: final(self).summary, finished: final(self).finished, cur: final(self).cur, ..*old(self) }),
+            *final(self) == (InputRun { summary: final(self).summary, finished: final(self).finished, cur: final(self).cur, hyp: final(self).hyp, escaped: final(self).escaped, ..*old(self) }),
+            final(self).hyp@ == (old(self).hyp@ && !final(self).escaped@),
+            old(self).escaped@ ==> final(self).escaped@,
+            (final(self).escaped@ && !old(self).escaped@) ==> r == UnitOutcome::Failed,
             final(self).finished == r.stops(),
             final(self).summary.stopped() == r.stops(),
             final(self).cur@ == (if old(self).cur@.quit { old(self).cur@ } else { spec_run_unit(old(self).opts@, old(self).cur@, old(self).source@, unit_of(u)) }),
-            old(self).r_cur(*old(e)) ==> final(self).r_cur(*final(e)),
+            (old(self).r_cur(*old(e)) && final(self).hyp@) ==> final(self).r_cur(*final(e)),
             forall|rest: Seq<Unit>| #[trigger] run_units(old(self).opts@, old(self).cur@, old(self).source@, seq![unit_of(u)] + rest)
                 == run_units(old(self).opts@, final(self).cur@, old(self).source@, rest),
     {
@@ -1801,7 +1845,12 @@ impl InputRun {
         let ghost src = self.source@;
         let ghost x = unit_of(u);
         let ghost next = if cur.quit { cur } else { spec_run_unit(opts, cur, src, x) };
-        let o = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(x));
+        let (o, escaped) = e.run_unit_ref(u.0.as_slice(), self.source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(x));
+        // A unit that left the model (a `-l` function gave up) ends the theorem.
+        let ghost esc2 = self.escaped@ || (self.hyp@ && escaped@);
+        let ghost h = self.hyp@ && !escaped@;
+        self.escaped = Ghost(esc2);
+        self.hyp = Ghost(h);
         self.finished = self.summary.record(o);
         self.cur = Ghost(next);
         proof {
@@ -1831,7 +1880,9 @@ impl InputRun {
             old(self).r_run(*old(e)) ==> final(self).r_run(*final(e)),
             final(self).opts_view() == old(self).opts_view(),
             final(self).left_view() == old(self).left_view(),
-            final(self).hyp_view() == (old(self).hyp_view() && (!old(self).line_open() || old(self).takes_line(line@))),
+            final(self).hyp_view() == (old(self).hyp_view() && (!old(self).line_open() || old(self).takes_line(line@)) && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r == Some(UnitOutcome::Failed),
             final(self).inputs_view() == (if old(self).line_open() {
                 old(self).inputs_view().drop_last().push(Input {
                     name: old(self).inputs_view().last().name,
@@ -1878,7 +1929,7 @@ impl InputRun {
             // its own, where it is too long to be a unit, outside the theorem.
             let ghost no = false;
             self.hyp = Ghost(no);
-            let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(arbitrary()));
+            let o = e.run_unit_ref(line, self.source.as_slice(), self.lines.next_line, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur), Ghost(arbitrary())).0;
             self.finished = self.summary.record(o);
             return Some(o);
         }
@@ -1940,7 +1991,9 @@ impl InputRun {
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
             final(self).left_view() == old(self).left_view(),
-            final(self).hyp_view() == old(self).hyp_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r == Some(UnitOutcome::Failed),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
@@ -1983,7 +2036,9 @@ impl InputRun {
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
             final(self).left_view() == old(self).left_view(),
-            final(self).hyp_view() == old(self).hyp_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r == Some(UnitOutcome::Failed),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
@@ -2037,6 +2092,7 @@ impl InputRun {
     }
 
     /// `run_next_unit` for an input given as a whole text.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
     fn next_text_unit(&mut self, e: &mut Evaluator) -> (r: Option<UnitOutcome>)
         requires
             !old(self).summary.stopped(),
@@ -2050,7 +2106,9 @@ impl InputRun {
             final(self).inputs_view() == old(self).inputs_view(),
             final(self).opts_view() == old(self).opts_view(),
             final(self).left_view() == old(self).left_view(),
-            final(self).hyp_view() == old(self).hyp_view(),
+            final(self).hyp_view() == (old(self).hyp_view() && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r == Some(UnitOutcome::Failed),
             !final(self).line_open(),
             r is None ==> final(self).finished_view(),
             r is None ==> final(self).summary_view() == old(self).summary_view(),
@@ -2064,7 +2122,13 @@ impl InputRun {
         let ghost hyp = self.r_run(e0) && self.hyp@;
         proof { if hyp { self.lemma_with_empty(); } }
         let ghost rest0 = self.units.rest();
-        let r = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur));
+        let (r, escaped) = e.run_next_source_unit_ref(&mut self.units, self.source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(cur));
+        // A unit that left the model (a `-l` function gave up) ends the theorem.
+        let ghost esc2 = self.escaped@ || (self.hyp@ && escaped@);
+        let ghost h = self.hyp@ && !escaped@;
+        self.escaped = Ghost(esc2);
+        self.hyp = Ghost(h);
+        let ghost hyp = hyp && !escaped@;
         match r {
             None => {
                 self.finished = true;

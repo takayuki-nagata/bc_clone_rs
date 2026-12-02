@@ -185,6 +185,7 @@ pub fn bc_atan(x: &BCNum, global_scale: usize) -> (r: Result<BCNum, RuntimeError
         x.scale <= MAX_VERIFIED_SCALE,
         global_scale <= MAX_VERIFIED_SCALE,
     ensures
+        r is Err ==> r == Err::<BCNum, RuntimeError>(RuntimeError::MathPrecisionExhausted),
         r is Ok ==> r->Ok_0.scale == global_scale && big_view(&r->Ok_0.coeff) == trunc_r(
             atan_r(bcnum_real(x)) * (spec_num::pow10(global_scale as nat) as real),
         ),

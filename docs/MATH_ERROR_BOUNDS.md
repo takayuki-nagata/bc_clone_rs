@@ -172,10 +172,15 @@ orders use the definition J_−n = (−1)^n J_n (`bessel_int_r`), and the first 
   `trusted_bigint.rs`, and Verus, Z3 and rustc.
 - They are partial correctness: that a series loop (and the search for k in `l(x)`) ends is argued
   in §2, not proved. The evaluator calls the functions from `Evaluator::finish_math1` and `finish_bessel`, which are
-  verified: they establish their preconditions and ensure that an `Ok` result is the function's
-  exact value at some argument values (`mathlib::math_ok`). The math library is not part of the
-  refinement theorem of the evaluator (`r_state` excludes `-l`), so which argument values is not
-  stated.
+  verified: they establish their preconditions and ensure the specification's `math_call` of the
+  arguments' values (`mathlib::math_matches`), so the math library is part of the refinement
+  theorem of the evaluator. The argument checks of `e` and `j` (the shortcuts to 0 first, then
+  an integer part above `EXP_ARG_MAX` or an order outside `i64`) are proved to be exactly the
+  specification's. The only other error, `MathPrecisionExhausted` (no working precision up to
+  `MAX_WORKING_PREC` digits gave a certified truncation), leaves the model, as memory
+  exhaustion does; it is reported as `argument too large`, like the argument errors. The proofs
+  allow a function to return it at any point; that only `certify` returns it, at the cap, is
+  checked by review.
 - The tests remain (`mathlib::tests`, the property tests, and
   `test_math_library_against_high_precision_oracle`, which compares with GNU `bc` at
   `scale + 100`).

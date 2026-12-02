@@ -32,11 +32,15 @@ use crate::math::pow10_within;
 use crate::math::{BCNum, literal_digit_values};
 use crate::mathlib::{bc_atan, bc_bessel, bc_cos, bc_exp, bc_ln, bc_sin};
 #[cfg(verus_keep_ghost)]
-use crate::mathlib::{lemma_math_ok, math_ok};
+use crate::mathlib::{
+    bcnum_real, bessel_order, bessel_tiny, lemma_r_num_bessel, lemma_r_num_math, math_matches,
+};
 use crate::parser::{
     Arg as PArg, AssignOp, BinOp, Code, ExtensionPolicy, FunctionDef, Node as PNode, Param,
     Register, RelOp, share_code,
 };
+#[cfg(verus_keep_ghost)]
+use crate::real_arith::trunc_r;
 #[cfg(verus_keep_ghost)]
 use crate::refine::*;
 #[cfg(verus_keep_ghost)]
@@ -47,6 +51,8 @@ use crate::spec_num::SpecBCNum;
 use crate::spec_num::lemma_pow10_pos;
 #[cfg(verus_keep_ghost)]
 use crate::spec_num::spec_tdiv;
+#[cfg(verus_keep_ghost)]
+use crate::trusted_math::{atan_r, bessel_int_r, cos_r, exp_r, ln_r, sin_r};
 #[cfg(verus_keep_ghost)]
 use crate::trusted_std::axiom_string_obeys_cmp;
 use crate::verified_kernels::{
@@ -59,6 +65,10 @@ use bc_spec::convert::{lemma_num_from_digits, num_from_digits};
 #[cfg(verus_keep_ghost)]
 use bc_spec::convert::{lemma_num_length, lemma_num_scale, num_length, num_scale};
 #[cfg(verus_keep_ghost)]
+use bc_spec::den::{lemma_step_call_math1, lemma_step_call_math2};
+#[cfg(verus_keep_ghost)]
+use bc_spec::eval::math_er;
+#[cfg(verus_keep_ghost)]
 use bc_spec::eval::{
     ER, EState, Func, er_ok, ev, ev_node, ev_unary, exec, exec_node, is_assignment, negate,
     num_u64, reg_get, with_depth,
@@ -68,6 +78,8 @@ use bc_spec::eval::{
     arith as spec_arith, arr_top, array_index, elem_get, hex_val, number_text, one_num, rel_holds,
     resolve, var_get,
 };
+#[cfg(verus_keep_ghost)]
+use bc_spec::eval::{is_math1, is_math2};
 #[cfg(verus_keep_ghost)]
 use bc_spec::format::lemma_format_num;
 #[cfg(verus_keep_ghost)]
@@ -193,11 +205,19 @@ pub(crate) open spec fn r_argvals(ps: Seq<(String, ArgValue)>, ss: Seq<bc_spec::
     ps.len() == ss.len() && forall|i: int| 0 <= i < ps.len() ==> #[trigger] r_argval(ps[i], ss[i])
 }
 
+/// An error with which a `-l` function gave up at its largest working precision
+/// (`RuntimeError::MathPrecisionExhausted`). It is not determined by the exact value, which is all
+/// the specification describes, so the specification does not model it: like the exhaustion of memory, it leaves the model, and the
+/// relations below accept it for any result of the specification.
+pub(crate) open spec fn gave_up(err: BcError) -> bool {
+    err matches BcError::Runtime { kind: RuntimeError::MathPrecisionExhausted, .. }
+}
+
 /// The result of evaluating the arguments corresponds to the specification's `ev_args`.
 pub(crate) open spec fn r_args_result(r: Result<Vec<(String, ArgValue)>, BcError>, e: Evaluator, a: bc_spec::eval::ArgsR, d: usize) -> bool {
     match r {
         Ok(v) => a.r.ok && r_argvals(v@, a.vals) && r_state(e, a.r.st),
-        Err(err) => !a.r.ok && r_err(err, a.r.err) && r_state(e, with_depth(a.r.st, d as u64)),
+        Err(err) => gave_up(err) || (!a.r.ok && r_err(err, a.r.err) && r_state(e, with_depth(a.r.st, d as u64))),
     }
 }
 
@@ -206,9 +226,8 @@ pub(crate) open spec fn r_output(out: WrappedStdout, err: ErrWriter, st: EState)
     out_log(&out) == st.out.s && out_col(&out) == st.col && out_left(&out) == bc_spec::eval::left_of(st) && err_log(&err) == st.err.s
 }
 
-/// The whole evaluator state corresponds to the specification's `EState` (without `-l`).
+/// The whole evaluator state corresponds to the specification's `EState`.
 pub(crate) open spec fn r_state(e: Evaluator, st: EState) -> bool {
-    &&& !e.math_enabled
     &&& e.math_enabled == st.mathlib
     &&& r_vars(e.variables@, st.vars)
     &&& r_arrays(e.arrays@, st.arrays)
@@ -535,6 +554,10 @@ pub(crate) type SpecPlace = bc_spec::eval::Place;
 pub(crate) type SpecPlace = ();
 #[cfg(not(verus_keep_ghost))]
 pub(crate) type SpecNum = ();
+#[cfg(verus_keep_ghost)]
+pub(crate) type SpecName = Seq<u8>;
+#[cfg(not(verus_keep_ghost))]
+pub(crate) type SpecName = ();
 #[cfg(not(verus_keep_ghost))]
 pub(crate) type SpecState = ();
 #[cfg(verus_keep_ghost)]
@@ -567,7 +590,7 @@ pub(crate) type SpecIndices = ();
 pub(crate) open spec fn r_result(r: Result<BCNum, BcError>, e: Evaluator, x: ER, d: usize) -> bool {
     match r {
         Ok(v) => x.ok && r_num(v, x.val) && r_state(e, x.st),
-        Err(err) => !x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, d as u64)),
+        Err(err) => gave_up(err) || (!x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, d as u64))),
     }
 }
 
@@ -656,7 +679,7 @@ pub(crate) open spec fn r_place(p: Place, sp: bc_spec::eval::Place) -> bool {
 pub(crate) open spec fn r_unit(r: Result<(), BcError>, e: Evaluator, x: ER, d: usize) -> bool {
     match r {
         Ok(_) => x.ok && r_state(e, x.st),
-        Err(err) => !x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, d as u64)),
+        Err(err) => gave_up(err) || (!x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, d as u64))),
     }
 }
 
@@ -706,9 +729,9 @@ impl Evaluator {
             r.max_depth == max_depth,
             r.max_eval_depth == max_depth,
             r.extension_policy == ExtensionPolicy::Allow,
-            (!math_enabled && out_log(&stdout_writer) == Seq::<u8>::empty() && out_col(&stdout_writer) == 0
+            (out_log(&stdout_writer) == Seq::<u8>::empty() && out_col(&stdout_writer) == 0
                 && err_log(&stderr_writer) == Seq::<u8>::empty())
-                ==> crate::driver::r_top(r, bc_spec::top::initial(max_depth as u64, out_left(&stdout_writer), false)),
+                ==> crate::driver::r_top(r, crate::driver::initial_at(max_depth as u64, out_left(&stdout_writer), math_enabled, 0)),
     {
         let r = Self {
             variables: BTreeMap::new(),
@@ -769,7 +792,7 @@ impl Evaluator {
     pub fn configure(&mut self, max_depth: usize, max_eval_depth: usize, policy: ExtensionPolicy)
         ensures
             old(self).inv() ==> final(self).inv(),
-            (old(self).is_initial_state() && max_depth < usize::MAX - 2) ==> final(self).is_initial_state(),
+            (old(self).is_fresh_state() && max_depth < usize::MAX - 2) ==> final(self).is_initial_state(),
             final(self).settings_view() == (policy, max_depth, max_eval_depth),
     {
         let ghost e0 = *self;
@@ -778,17 +801,40 @@ impl Evaluator {
         self.extension_policy = policy;
         self.scale = crate::verified_kernels::verified_cli_initial_scale(self.math_enabled);
         proof {
-            if crate::driver::r_top(e0, bc_spec::top::initial(e0.max_eval_depth as u64, out_left(&e0.stdout_writer), false)) {
+            if crate::driver::r_top(e0, crate::driver::initial_at(e0.max_eval_depth as u64, out_left(&e0.stdout_writer), e0.math_enabled, e0.scale as u32)) {
                 crate::driver::lemma_set_limit(e0, e0.max_eval_depth as u64, out_left(&e0.stdout_writer), max_depth, max_eval_depth);
+                let e1 = Evaluator { max_depth: max_depth, max_eval_depth: max_eval_depth, ..e0 };
+                assert(crate::driver::r_top(e1, crate::driver::initial_at(max_eval_depth as u64, out_left(&e0.stdout_writer), e0.math_enabled, e0.scale as u32)));
+                assert(*self == Evaluator { extension_policy: policy, scale: self.scale, ..e1 });
+                assert(bc_spec::top::initial(max_eval_depth as u64, out_left(&e0.stdout_writer), e0.math_enabled)
+                    == crate::driver::initial_at(max_eval_depth as u64, out_left(&e0.stdout_writer), e0.math_enabled, self.scale as u32));
             }
         }
     }
 
     /// The evaluator corresponds to the specification's initial state for its evaluation limit
-    /// (without `-l`), and its nesting limit is below `usize::MAX - 2`.
+    /// and math library (whose `scale` is 20 with `-l`, as `configure` sets it), and its nesting
+    /// limit is below `usize::MAX - 2`.
     pub closed spec fn is_initial_state(self) -> bool {
-        &&& crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), false))
+        &&& crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), self.math_enabled))
         &&& self.max_depth < usize::MAX - 2
+    }
+
+    /// The same, except for the `scale` register, which may hold any value (a new evaluator,
+    /// whose `scale` is 0, or one whose front end set its default scale).
+    pub closed spec fn is_fresh_state(self) -> bool {
+        &&& crate::driver::r_top(self, crate::driver::initial_at(self.max_eval_depth as u64, self.left_view(), self.math_enabled, self.scale as u32))
+        &&& self.max_depth < usize::MAX - 2
+    }
+
+    /// Whether the math library is loaded (`-l`).
+    pub closed spec fn math_view(self) -> bool {
+        self.math_enabled
+    }
+
+    /// The `scale` register.
+    pub closed spec fn scale_view(self) -> usize {
+        self.scale
     }
 
     /// The extension policy and the two nesting limits.
@@ -815,9 +861,13 @@ impl Evaluator {
     /// The definitions of the views above, for the driver.
     pub(crate) proof fn lemma_views(self)
         ensures
-            self.is_initial_state() == (crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), false))
+            self.is_initial_state() == (crate::driver::r_top(self, bc_spec::top::initial(self.max_eval_depth as u64, self.left_view(), self.math_enabled))
+                && self.max_depth < usize::MAX - 2),
+            self.is_fresh_state() == (crate::driver::r_top(self, crate::driver::initial_at(self.max_eval_depth as u64, self.left_view(), self.math_enabled, self.scale as u32))
                 && self.max_depth < usize::MAX - 2),
             self.settings_view() == (self.extension_policy, self.max_depth, self.max_eval_depth),
+            self.math_view() == self.math_enabled,
+            self.scale_view() == self.scale,
             self.out_view() == out_log(&self.stdout_writer),
             self.err_view() == err_log(&self.stderr_writer),
             self.left_view() == out_left(&self.stdout_writer),

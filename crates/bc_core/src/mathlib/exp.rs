@@ -425,6 +425,10 @@ pub fn bc_exp(x: &BCNum, global_scale: usize) -> (r: Result<BCNum, RuntimeError>
         x.scale <= MAX_VERIFIED_SCALE,
         global_scale <= MAX_VERIFIED_SCALE,
     ensures
+        r is Err ==> r == Err::<BCNum, RuntimeError>(RuntimeError::MathPrecisionExhausted)
+            || r == Err::<BCNum, RuntimeError>(RuntimeError::MathArgumentTooLarge),
+        r == Err::<BCNum, RuntimeError>(RuntimeError::MathArgumentTooLarge) <==> exp_rejects(x, global_scale as nat),
+        exp_tiny(x, global_scale as nat) ==> r is Ok && big_view(&r->Ok_0.coeff) == 0,
         r is Ok ==> r->Ok_0.scale == global_scale && big_view(&r->Ok_0.coeff) == trunc_r(
             exp_r(bcnum_real(x)) * (spec_num::pow10(global_scale as nat) as real),
         ),
@@ -433,6 +437,8 @@ pub fn bc_exp(x: &BCNum, global_scale: usize) -> (r: Result<BCNum, RuntimeError>
         proof {
             lemma_exp_zero();
             lemma_bcnum_real_zero(x);
+            lemma_pow10_pos(x.scale as nat);
+            assert(abs_int(x) == 0);
             lemma_pow10_pos(global_scale as nat);
             let pr = spec_num::pow10(global_scale as nat) as real;
             assert(1real * pr == pr);
@@ -454,10 +460,24 @@ pub fn bc_exp(x: &BCNum, global_scale: usize) -> (r: Result<BCNum, RuntimeError>
                 lemma_exp_tiny(bcnum_real(x), global_scale as nat);
                 lemma_cast_mul(0, spec_num::pow10(global_scale as nat));
             }
+            proof {
+                assert(exp_tiny(x, global_scale as nat));
+            }
             return Ok(exact_result(0, global_scale));
         }
+        proof {
+            assert(big_view(&lhs) == (-big_view(&x.coeff)) * 10000);
+            assert(big_view(&rhs) == 23026 * (global_scale as nat + 1) * spec_num::pow10(x.scale as nat));
+            assert(!exp_tiny(x, global_scale as nat));
+        }
     }
-    let int_part = match big_to_i64(&abs_int_part(x)) {
+    let ip = abs_int_part(x);
+    proof {
+        // Past the shortcut, `x` is not tiny: either it is positive or the comparison failed.
+        assert(!exp_tiny(x, global_scale as nat));
+        assert(big_view(&ip) == abs_int(x));
+    }
+    let int_part = match big_to_i64(&ip) {
         Some(v) if v <= EXP_ARG_MAX as i64 => v as u64,
         _ => return Err(RuntimeError::MathArgumentTooLarge),
     };

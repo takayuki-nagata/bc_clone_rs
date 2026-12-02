@@ -7,7 +7,7 @@ use super::*;
 
 verus! {
 
-/// Largest working precision. [`certify`] gives up (with `MathArgumentTooLarge`) rather than
+/// Largest working precision. [`certify`] gives up (with `MathPrecisionExhausted`) rather than
 /// exceed it; every decimal shift then stays far below `u32::MAX`, as `pow10` requires.
 pub(crate) const MAX_WORKING_PREC: usize = 3 * MAX_VERIFIED_SCALE;
 
@@ -757,6 +757,7 @@ pub(crate) fn certify(
         forall|p: usize, b: Ball| #[trigger] f.ensures((p,), Some(b)) ==> b.wf() && b.prec == p,
     ensures
         r is Ok ==> r->Ok_0.scale == scale,
+        r is Err ==> r == Err::<BCNum, RuntimeError>(RuntimeError::MathPrecisionExhausted),
         forall|v: real| #[trigger]
             all_contain(f, v) ==> (r is Ok ==> big_view(&r->Ok_0.coeff) == trunc_r(
                 v * (spec_num::pow10(scale as nat) as real),
@@ -787,7 +788,7 @@ pub(crate) fn certify(
         }
         let guard = prec - scale;
         if prec > MAX_WORKING_PREC || guard > MAX_WORKING_PREC - prec {
-            return Err(RuntimeError::MathArgumentTooLarge);
+            return Err(RuntimeError::MathPrecisionExhausted);
         }
         prec += guard;
     }

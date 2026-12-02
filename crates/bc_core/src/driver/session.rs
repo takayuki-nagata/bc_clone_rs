@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::RunSummary;
 use super::trusted::append_bytes;
 #[cfg(verus_keep_ghost)]
-use super::{r_settings, r_step_pre, r_text, r_text_pre, r_top};
+use super::{initial_at, r_settings, r_step_pre, r_text, r_text_pre, r_top};
 use crate::eval::Evaluator;
 #[cfg(verus_keep_ghost)]
 use crate::eval::{SpecState, lemma_inv_frame, lemma_inv_scale};
@@ -71,13 +71,15 @@ fn with_final_newline(code: &[u8]) -> (r: Vec<u8>)
 /// the device stays failed: every later input ends at its first print, as a failed unit.
 ///
 /// Its theorem is the `ensures` of each method. If the evaluator it was made from was the
-/// specification's initial state (`hyp_view`, `Evaluator::new`), the session stays in a state of
+/// specification's initial state up to its `scale` (`hyp_view`, `Evaluator::is_fresh_state`,
+/// which `Evaluator::new` gives), the session stays in a state of
 /// the specification (`state_view`): `run` and `eval_line` move it as the specification's
 /// `run_units` does from that state, the setters change the register or limit they set, and the
 /// output and the diagnostics written so far are the state's. So after any sequence of calls the
 /// output, the diagnostics and the failures of each input are those of the specification on the
 /// inputs and settings given, unless an input leaves its model (`not_modeled`: the fuel of the
-/// specification ran out), after which the theorem no longer applies. Without `-l` only.
+/// specification ran out, or a `-l` function gave up at its largest working precision), after
+/// which the theorem no longer applies.
 pub struct Session {
     evaluator: Evaluator,
     policy: ExtensionPolicy,
@@ -87,12 +89,19 @@ pub struct Session {
     hyp: Ghost<bool>,
     /// The specification's state.
     st: Ghost<SpecState>,
+    /// The math library is loaded (the evaluator's, when the session was made).
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    math: Ghost<bool>,
+    /// An input left the model because a `-l` function gave up at its largest working
+    /// precision, while the theorem applied; it no longer does.
+    escaped: Ghost<bool>,
 }
 
 impl Session {
     /// The structure that every method keeps.
     pub closed spec fn inv(self) -> bool {
         &&& self.evaluator.inv()
+        &&& self.hyp@ ==> !self.escaped@
         &&& self.hyp@ ==> {
             &&& r_top(self.evaluator, self.st@)
             &&& self.limit < usize::MAX - 2
@@ -102,6 +111,12 @@ impl Session {
     /// Whether the theorem applies.
     pub closed spec fn hyp_view(self) -> bool {
         self.hyp@
+    }
+
+    /// Whether the theorem stopped applying because a `-l` function gave up at its largest
+    /// working precision (`gave_up`).
+    pub closed spec fn escaped_view(self) -> bool {
+        self.escaped@
     }
 
     /// The specification's state of the session.
@@ -114,7 +129,7 @@ impl Session {
     /// these options (the specification's `unit_start`).
     pub closed spec fn opts_view(self) -> Options {
         Options {
-            mathlib: false,
+            mathlib: self.math@,
             reject_extensions: self.policy == ExtensionPolicy::Reject,
             warn_extensions: self.policy == ExtensionPolicy::Warn,
             max_depth: self.limit as u64,
@@ -142,29 +157,32 @@ impl Session {
     pub fn new(e: Evaluator) -> (r: Self)
         ensures
             e.inv() ==> r.inv(),
-            r.hyp_view() == e.is_initial_state(),
+            r.hyp_view() == e.is_fresh_state(),
             r.opts_view() == (Options {
-                mathlib: false,
+                mathlib: e.math_view(),
                 reject_extensions: e.settings_view().0 == ExtensionPolicy::Reject,
                 warn_extensions: e.settings_view().0 == ExtensionPolicy::Warn,
                 max_depth: e.settings_view().1 as u64,
                 max_eval_depth: e.settings_view().2 as u64,
             }),
-            r.hyp_view() ==> r.state_view() == initial(e.settings_view().2 as u64, e.left_view(), false),
+            r.hyp_view() ==> r.state_view() == initial_at(e.settings_view().2 as u64, e.left_view(), e.math_view(), e.scale_view() as u32),
             r.hyp_view() ==> r.out_view() == r.state_view().out.s && r.err_view() == r.state_view().err.s,
     {
         proof { e.lemma_views(); }
-        let ghost hyp = e.is_initial_state();
-        let ghost st = initial(e.max_eval_depth as u64, e.left_view(), false);
+        let ghost hyp = e.is_fresh_state();
+        let ghost st = initial_at(e.max_eval_depth as u64, e.left_view(), e.math_enabled, e.scale as u32);
         let policy = e.extension_policy;
         let limit = e.max_depth;
         let eval_limit = e.max_eval_depth;
-        let r = Session { evaluator: e, policy, limit, eval_limit, hyp: Ghost(hyp), st: Ghost(st) };
+        let ghost math = e.math_enabled;
+        let ghost no_escape = false;
+        let r = Session { evaluator: e, policy, limit, eval_limit, hyp: Ghost(hyp), st: Ghost(st), math: Ghost(math), escaped: Ghost(no_escape) };
         proof { r.evaluator.lemma_views(); }
         r
     }
 
     /// `run`: runs `text` (bytes, which need not be UTF-8) until its end or `quit`.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
     pub(crate) fn run_ref(&mut self, text: &[u8]) -> (r: RunSummary)
         requires
             old(self).inv(),
@@ -172,7 +190,9 @@ impl Session {
         ensures
             final(self).inv(),
             final(self).opts_view() == old(self).opts_view(),
-            final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal(text@).not_modeled),
+            final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal(text@).not_modeled && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r.errors > 0,
             final(self).hyp_view() ==> {
                 let g = old(self).goal(text@);
                 &&& final(self).state_view() == g.st
@@ -196,11 +216,16 @@ impl Session {
                 assert(r_text_pre(e0, self.policy, self.limit, self.eval_limit, opts, rs));
             }
         }
-        let r = self.evaluator.run_text_ref(text, source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs));
+        let (r, escaped) = self.evaluator.run_text_ref(text, source.as_slice(), self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs));
         proof {
-            assert(r_text(r, e0, self.evaluator, self.policy, self.limit, self.eval_limit, opts, rs, source@, text@));
+            if !escaped@ {
+                assert(r_text(r, e0, self.evaluator, self.policy, self.limit, self.eval_limit, opts, rs, source@, text@));
+            }
         }
-        let ghost hyp = self.hyp@ && !goal.not_modeled;
+        // An input in which a `-l` function gave up leaves the model.
+        let ghost esc2 = self.escaped@ || (self.hyp@ && !goal.not_modeled && escaped@);
+        let ghost hyp = self.hyp@ && !goal.not_modeled && !escaped@;
+        self.escaped = Ghost(esc2);
         self.hyp = Ghost(hyp);
         self.st = Ghost(goal.st);
         proof {
@@ -217,7 +242,9 @@ impl Session {
         ensures
             final(self).inv(),
             final(self).opts_view() == old(self).opts_view(),
-            final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal(with_newline(code@)).not_modeled),
+            final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal(with_newline(code@)).not_modeled && !final(self).escaped_view()),
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r.errors > 0,
             final(self).hyp_view() ==> {
                 let g = old(self).goal(with_newline(code@));
                 &&& final(self).state_view() == g.st
@@ -266,7 +293,6 @@ impl Session {
         ensures
             old(self).inv() ==> final(self).inv(),
             final(self).opts_view() == (Options {
-                mathlib: false,
                 reject_extensions: policy == ExtensionPolicy::Reject,
                 warn_extensions: policy == ExtensionPolicy::Warn,
                 ..old(self).opts_view()

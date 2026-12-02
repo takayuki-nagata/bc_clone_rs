@@ -31,7 +31,7 @@ impl Evaluator {
         let policy = self.extension_policy;
         let max_depth = self.max_depth;
         let max_eval_depth = self.max_eval_depth;
-        self.run_unit_ref(unit, source, first_line, policy, max_depth, max_eval_depth, Ghost(arbitrary()), Ghost(arbitrary()), Ghost(arbitrary()))
+        self.run_unit_ref(unit, source, first_line, policy, max_depth, max_eval_depth, Ghost(arbitrary()), Ghost(arbitrary()), Ghost(arbitrary())).0
     }
 
     /// Splits `text` into units and runs each one, continuing after errors until the end of
@@ -39,7 +39,7 @@ impl Evaluator {
     #[verifier::external_body]
     // coverage: miri(running_the_units_one_at_a_time_is_running_the_source); why: boundary
     pub fn run_source(&mut self, text: &[u8], source: &[u8]) -> RunSummary {
-        self.run_source_ref(text, source, Ghost(arbitrary()), Ghost(arbitrary()))
+        self.run_source_ref(text, source, Ghost(arbitrary()), Ghost(arbitrary())).0
     }
 
     /// Runs the next unit of `units`, or returns `None` after the last one. A front end that
@@ -51,7 +51,7 @@ impl Evaluator {
         let policy = self.extension_policy;
         let limit = self.max_depth;
         let eval_limit = self.max_eval_depth;
-        self.run_next_source_unit_ref(units, source, policy, limit, eval_limit, Ghost(arbitrary()), Ghost(arbitrary()))
+        self.run_next_source_unit_ref(units, source, policy, limit, eval_limit, Ghost(arbitrary()), Ghost(arbitrary())).0
     }
 }
 

@@ -233,6 +233,13 @@ result of each function (partial correctness, assuming the facts of real analysi
 `crates/bc_core/src/trusted_math.rs`). The integration test `test_math_library_against_high_precision_oracle` also
 checks every function against GNU `bc` evaluated at `scale + 100` and truncated.
 
+The recomputation stops at a working precision of 3·10^9 digits (`MAX_WORKING_PREC`), with the
+diagnostic `argument too large`, the same as the argument errors of `e` and `j` (§2). The
+specification models the argument errors exactly but not this limit: whether it is reached is
+not determined by the exact value, which is all the specification describes. Like the
+exhaustion of memory, it is outside the specification, and the refinement theorem does not
+speak of a run in which it is reached.
+
 ---
 
 ### 3.5 Order of evaluation

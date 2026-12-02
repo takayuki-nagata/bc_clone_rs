@@ -33,6 +33,12 @@ pub enum RuntimeError {
     /// A math library argument whose result cannot be computed: `e(x)` with an integer part
     /// above `EXP_ARG_MAX`, or `j(n,x)` with an order outside `i64` that is not provably 0.
     MathArgumentTooLarge,
+    /// A math library result that the retry loop could not certify within its largest working
+    /// precision (`MAX_WORKING_PREC`, 3·10^9 digits). Reported as `argument too large`, like
+    /// `MathArgumentTooLarge`; kept apart because it is not determined by the exact value, which
+    /// is all the specification describes, so the refinement theorems treat it as leaving the
+    /// model, like the exhaustion of memory.
+    MathPrecisionExhausted,
     /// More nested evaluation (mostly recursion) than the evaluator's `max_depth` allows.
     NestingTooDeep,
     /// An `ibase` or `obase` outside its range, passed to a public conversion function
@@ -152,6 +158,7 @@ mod tests {
             ),
             (RuntimeError::ScaleTooLarge, "scale too large"),
             (RuntimeError::MathArgumentTooLarge, "argument too large"),
+            (RuntimeError::MathPrecisionExhausted, "argument too large"),
             (RuntimeError::NestingTooDeep, "nesting too deep"),
             (RuntimeError::BaseOutOfRange, "base out of range"),
         ];

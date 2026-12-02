@@ -15,6 +15,8 @@ use crate::trusted_math::{
     sign_r, sin_cos_term, sqrt_r,
 };
 pub use bc_spec::format::lemma_pow10_le_pow2;
+/// The truncation of y toward zero (the specification's).
+pub use bc_spec::reals::trunc_r;
 use vstd::prelude::*;
 
 verus! {
@@ -24,14 +26,6 @@ pub open spec fn in_ball(mid: int, rad: int, u: int, v: real) -> bool {
     abs_r(v * (u as real) - (mid as real)) <= rad as real
 }
 
-/// The truncation of y toward zero.
-pub open spec fn trunc_r(y: real) -> int {
-    if y >= 0real {
-        y.floor()
-    } else {
-        -((-y).floor())
-    }
-}
 
 /// |a|.
 pub open spec fn abs_i(a: int) -> int {

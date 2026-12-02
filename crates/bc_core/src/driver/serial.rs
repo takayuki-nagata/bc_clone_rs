@@ -72,9 +72,10 @@ pub enum Fed {
 /// Whatever the evaluator, the bytes written to the terminal, the line being typed, the units
 /// given to the evaluator (their text and first line) and the end of the REPL are those of the
 /// specification (`echo`, `ed_feed`, `ed_unit`, `prompt`), given whether each unit read `quit`.
-/// If the evaluator it was made from was the specification's initial state (`hyp_view`, which
-/// excludes `-l`), its state, output and diagnostics are those of the specification's
-/// `serial_feed` after each byte, until a unit leaves the specification's model.
+/// If the evaluator it was made from was the specification's initial state (`hyp_view`), its
+/// state, output and diagnostics are those of the specification's `serial_feed` after each
+/// byte, until a unit leaves the specification's model (or a `-l` function gives up at its
+/// largest working precision).
 pub struct SerialRepl {
     evaluator: Evaluator,
     acc: UnitAccumulator,
@@ -97,12 +98,20 @@ pub struct SerialRepl {
     /// While a unit is kept: the specification's REPL after that byte.
     #[allow(dead_code, reason = "a ghost field, read only by the specification")]
     goal: Ghost<SpecSerial>,
+    /// The math library is loaded (the evaluator's, when the REPL was made).
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    math: Ghost<bool>,
+    /// A unit left the model because a `-l` function gave up at its largest working precision,
+    /// while the theorem applied; it no longer does.
+    #[allow(dead_code, reason = "a ghost field, read only by the specification")]
+    escaped: Ghost<bool>,
 }
 
 impl SerialRepl {
     /// The structure that every method keeps.
     pub closed spec fn inv(self) -> bool {
         &&& self.evaluator.inv()
+        &&& self.hyp@ ==> !self.escaped@
         &&& self.acc.inv()
         &&& self.line@.len() <= SERIAL_MAX_LINE
         &&& self.acc.buf_view().len() <= 1_000_000_000
@@ -131,7 +140,7 @@ impl SerialRepl {
     /// The specification's options: the evaluator's extension policy and nesting limits.
     pub closed spec fn opts_view(self) -> Options {
         Options {
-            mathlib: false,
+            mathlib: self.math@,
             reject_extensions: self.policy == ExtensionPolicy::Reject,
             warn_extensions: self.policy == ExtensionPolicy::Warn,
             max_depth: self.limit as u64,
@@ -171,6 +180,12 @@ impl SerialRepl {
     /// Whether the theorem of the evaluation applies.
     pub closed spec fn hyp_view(self) -> bool {
         self.hyp@
+    }
+
+    /// Whether the theorem stopped applying because a `-l` function gave up at its largest
+    /// working precision (`gave_up`).
+    pub closed spec fn escaped_view(self) -> bool {
+        self.escaped@
     }
 
     /// The specification's run of the units so far.
@@ -214,7 +229,7 @@ impl SerialRepl {
             r.hyp_view() == e.is_initial_state(),
             r.cfg_view().quit_ends == quit_ends,
             r.opts_view() == (Options {
-                mathlib: false,
+                mathlib: e.math_view(),
                 reject_extensions: e.settings_view().0 == ExtensionPolicy::Reject,
                 warn_extensions: e.settings_view().0 == ExtensionPolicy::Warn,
                 max_depth: e.settings_view().1 as u64,
@@ -222,17 +237,19 @@ impl SerialRepl {
             }),
             r.ed_view() == bc_spec::serial::editor_start(),
             r.staged_view() is None,
-            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64, e.left_view(), false)).rs,
+            r.hyp_view() ==> r.state_view() == bc_spec::serial::serial_start(initial(e.settings_view().2 as u64, e.left_view(), e.math_view())).rs,
             r.hyp_view() ==> r.out_view() == r.state_view().st.out.s && r.err_view() == r.state_view().st.err.s,
     {
         proof { e.lemma_views(); }
         let ghost hyp = e.is_initial_state();
-        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64, e.left_view(), false)).rs;
+        let ghost rs = bc_spec::serial::serial_start(initial(e.max_eval_depth as u64, e.left_view(), e.math_enabled)).rs;
         let ghost pre = arbitrary();
         let ghost goal = arbitrary();
         let policy = e.extension_policy;
         let limit = e.max_depth;
         let eval_limit = e.max_eval_depth;
+        let ghost math = e.math_enabled;
+        let ghost no_escape = false;
         let r = SerialRepl {
             evaluator: e,
             acc: UnitAccumulator::new(),
@@ -247,6 +264,8 @@ impl SerialRepl {
             rs: Ghost(rs),
             pre: Ghost(pre),
             goal: Ghost(goal),
+            math: Ghost(math),
+            escaped: Ghost(no_escape),
         };
         proof {
             r.evaluator.lemma_views();
@@ -285,6 +304,7 @@ impl SerialRepl {
     }
 
     /// `run`: runs the unit that the last line completed, if any, and returns its outcome.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
     pub(crate) fn run_ref(&mut self) -> (r: Option<UnitOutcome>)
         requires
             old(self).inv(),
@@ -302,12 +322,14 @@ impl SerialRepl {
             old(self).staged_view() is Some ==> {
                 let pre = old(self).pre_view();
                 &&& final(self).ed_view() == ed_feed(old(self).cfg_view(), pre.0, pre.1, r == Some(UnitOutcome::Quit))
-                &&& final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal_view().rs.not_modeled)
+                &&& final(self).hyp_view() == (old(self).hyp_view() && !old(self).goal_view().rs.not_modeled && !final(self).escaped_view())
                 &&& final(self).hyp_view() ==> final(self).state_view() == old(self).goal_view().rs
                     && final(self).ed_view() == old(self).goal_view().ed
             },
             final(self).hyp_view() ==> final(self).out_view() == final(self).state_view().st.out.s
                 && final(self).err_view() == final(self).state_view().st.err.s,
+            old(self).escaped_view() ==> final(self).escaped_view(),
+            (final(self).escaped_view() && !old(self).escaped_view()) ==> r == Some(UnitOutcome::Failed),
     {
         let ghost s0 = *self;
         let ghost cfg = self.cfg_view();
@@ -327,7 +349,7 @@ impl SerialRepl {
                 let ghost rs = self.rs@;
                 let ghost x = unit_of(u);
                 let ghost rs2 = spec_run_unit(opts, rs, serial_source(), x);
-                let o = self.evaluator.run_unit_ref(u.0.as_slice(), source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs), Ghost(x));
+                let (o, escaped) = self.evaluator.run_unit_ref(u.0.as_slice(), source.as_slice(), u.1, self.policy, self.limit, self.eval_limit, Ghost(opts), Ghost(rs), Ghost(x));
                 let ghost e1 = self.evaluator;
                 proof { e1.lemma_views(); }
                 if !self.quit_ends {
@@ -337,8 +359,11 @@ impl SerialRepl {
                     self.ended = true;
                 }
                 let ghost rs3 = bc_spec::serial::unit_end(cfg, rs2);
-                let ghost hyp2 = s0.hyp@ && !rs2.not_modeled;
+                // A unit in which a `-l` function gave up leaves the model.
+                let ghost hyp2 = s0.hyp@ && !rs2.not_modeled && !escaped@;
+                let ghost esc2 = s0.escaped@ || (s0.hyp@ && !rs2.not_modeled && escaped@);
                 self.hyp = Ghost(hyp2);
+                self.escaped = Ghost(esc2);
                 self.rs = Ghost(rs3);
                 proof {
                     let q = (o == UnitOutcome::Quit);

@@ -249,8 +249,26 @@ pub(crate) open spec fn r_mframe(f: Frame, k: K, code: Rc<Code>, nodes: SpecNode
                 && (nodes[def as int] matches Node::Define(_, _, _, body) && i <= body.len() && rest == body.skip(i as int)),
             _ => false,
         },
+        Frame::Math1(n) => n < code.nodes@.len() && match code.nodes@[n as int] {
+            PNode::Call(name, _) => k == K::Math1(text_view(name)) && math1_name(text_view(name)),
+            _ => false,
+        },
+        Frame::MathJ1(n) => n < code.nodes@.len() && match code.nodes@[n as int] {
+            PNode::Call(name, args) => text_view(name) == seq![106u8] && args@.len() == 2
+                && (args@[1] matches PArg::Expr(e2) && k == K::MathJ1(nodes, text_view(name), e2)),
+            _ => false,
+        },
+        Frame::MathJ2(v) => match k {
+            K::MathJ2(name, a) => name == seq![106u8] && r_num(v, a),
+            _ => false,
+        },
         _ => false,
     }
+}
+
+/// The name of `s`, `c`, `a`, `l` or `e`.
+pub(crate) open spec fn math1_name(s: Seq<u8>) -> bool {
+    s.len() == 1 && (s[0] == 115u8 || s[0] == 99u8 || s[0] == 97u8 || s[0] == 108u8 || s[0] == 101u8)
 }
 
 /// The post-expression of a loop as the specification gives it (0 for a `while`).
@@ -363,7 +381,7 @@ pub(crate) open spec fn r_ret(r: Result<BCNum, BcError>, e: Evaluator, x: ER, va
     if value { r_result(r, e, x, e.eval_depth) } else {
         match r {
             Ok(_) => x.ok && r_state(e, x.st),
-            Err(err) => !x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, e.eval_depth as u64)),
+            Err(err) => gave_up(err) || (!x.ok && r_err(err, x.err) && r_state(e, with_depth(x.st, e.eval_depth as u64))),
         }
     }
 }
@@ -587,7 +605,7 @@ impl Evaluator {
                 if hyp {
                     if ret is Ok {
                         lemma_r_state_depth(before, *self, x.st);
-                    } else {
+                    } else if !gave_up(ret->Err_0) {
                         lemma_r_state_depth(before, *self, with_depth(x.st, before.eval_depth as u64));
                         assert(with_depth(with_depth(x.st, before.eval_depth as u64), d as u64) == with_depth(x.st, d as u64));
                     }
@@ -650,24 +668,9 @@ impl Evaluator {
             Frame::LoopCond(c, p, b) => self.ret_loopcond(frames, code, c, p, b, v, Ghost(pop), Ghost(cx)),
             Frame::LoopPost(c, p, b) => self.loop_start(frames, code, c, p, b, Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x }), Ghost(cx)),
             Frame::ArgVal(fd, n, i, vals) => self.ret_argval(frames, code, fd, n, i, vals, v, Ghost(pop), Ghost(cx)),
-            Frame::Math1(n) => (Step::Ret(self.finish_math1(code, n, v)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x })),
-            Frame::MathJ1(n) => {
-                if n < code.nodes.len() {
-                    if let PNode::Call(_, args) = &code.nodes[n] {
-                        if args.len() == 2 {
-                            if let PArg::Expr(e) = &args[1] {
-                                let e = *e;
-                                let ghost f0 = frames@;
-                                frames.push(Frame::MathJ2(v));
-                                proof { assert(frames@.drop_last() =~= f0); assert(frames_ok(frames@, self.eval_depth, d0)); }
-                                return (Step::Eval(e), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x }));
-                            }
-                        }
-                    }
-                }
-                (Step::Ret(Ok(v)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x }))
-            },
-            Frame::MathJ2(a) => (Step::Ret(self.finish_bessel(&a, &v)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x })),
+            Frame::Math1(n) => self.ret_math1(frames, code, n, v, Ghost(pop), Ghost(cx)),
+            Frame::MathJ1(n) => self.ret_mathj1(frames, code, n, v, Ghost(pop), Ghost(cx)),
+            Frame::MathJ2(a) => self.ret_mathj2(frames, code, a, v, Ghost(pop), Ghost(cx)),
             _ => (Step::Ret(Ok(v)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x })),
         }
     }

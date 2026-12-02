@@ -199,6 +199,11 @@ impl Evaluator {
                 self.stderr_writer.write_bytes(&m);
                 proof { assert(m@ =~= runtime_msg(RuntimeError::MathArgumentTooLarge)); }
             },
+            RuntimeError::MathPrecisionExhausted => {
+                let m: [u8; 18] = [97, 114, 103, 117, 109, 101, 110, 116, 32, 116, 111, 111, 32, 108, 97, 114, 103, 101];
+                self.stderr_writer.write_bytes(&m);
+                proof { assert(m@ =~= runtime_msg(RuntimeError::MathPrecisionExhausted)); }
+            },
             RuntimeError::NestingTooDeep => {
                 let m: [u8; 16] = [110, 101, 115, 116, 105, 110, 103, 32, 116, 111, 111, 32, 100, 101, 101, 112];
                 self.stderr_writer.write_bytes(&m);

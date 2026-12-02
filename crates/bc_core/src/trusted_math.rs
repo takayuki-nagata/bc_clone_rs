@@ -17,6 +17,9 @@
 //! on the argument (`|y| <= 1`, `|r| <= 1`, …), production code checks the bound at run time on
 //! the ball rather than relying on an informal argument.
 
+// The functions themselves, and `sign_r` and `bessel_int_r`, are the specification's: the
+// refinement theorem then speaks of the same functions as the axioms below.
+pub use bc_spec::reals::{atan_r, bessel_int_r, bessel_r, cos_r, exp_r, ln_r, sign_r, sin_r};
 use vstd::prelude::*;
 
 verus! {
@@ -40,15 +43,6 @@ pub open spec fn pow_r(x: real, k: nat) -> real
         1real
     } else {
         x * pow_r(x, (k - 1) as nat)
-    }
-}
-
-/// (−1)^k.
-pub open spec fn sign_r(k: nat) -> real {
-    if k % 2 == 0 {
-        1real
-    } else {
-        -1real
     }
 }
 
@@ -110,15 +104,6 @@ pub open spec fn ln2_r() -> real {
     ln_r(2real)
 }
 
-/// `-l`'s `j(n, x)` for an integer order: J_n(x), with J_−n(x) = (−1)^n J_n(x) (DLMF §10.4).
-pub open spec fn bessel_int_r(n: int, x: real) -> real {
-    if n >= 0 {
-        bessel_r(n as nat, x)
-    } else {
-        sign_r((-n) as nat) * bessel_r((-n) as nat, x)
-    }
-}
-
 // --- The functions (uninterpreted) ---
 
 /// The nonnegative square root (of a nonnegative argument).
@@ -126,24 +111,6 @@ pub uninterp spec fn sqrt_r(x: real) -> real;
 
 /// π.
 pub uninterp spec fn pi_r() -> real;
-
-/// sin x.
-pub uninterp spec fn sin_r(x: real) -> real;
-
-/// cos x.
-pub uninterp spec fn cos_r(x: real) -> real;
-
-/// atan x, the principal value in (−π/2, π/2).
-pub uninterp spec fn atan_r(x: real) -> real;
-
-/// e^x.
-pub uninterp spec fn exp_r(x: real) -> real;
-
-/// ln x (of a positive argument).
-pub uninterp spec fn ln_r(x: real) -> real;
-
-/// The Bessel function of the first kind J_n(x), for an order n >= 0.
-pub uninterp spec fn bessel_r(n: nat, x: real) -> real;
 
 // --- Axioms ---
 

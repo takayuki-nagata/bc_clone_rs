@@ -131,3 +131,43 @@ fn results_are_truncated_toward_zero() {
         assert_eq!(actual.format_obase(10), expected);
     }
 }
+
+#[test]
+fn argument_checks_are_those_of_the_specification() {
+    let too_large = Err(RuntimeError::MathArgumentTooLarge);
+    // `e`: an integer part above `EXP_ARG_MAX` is rejected, unless the result is known to
+    // truncate to 0 (x <= -2.3026·(scale + 1)), which is checked first.
+    assert_eq!(bc_exp(&num("2000000001"), 0), too_large);
+    assert_eq!(bc_exp(&num("2000000001.5"), 0), too_large);
+    assert_eq!(bc_exp(&num("-2000000001"), 3).unwrap(), exact_result(0, 3));
+    // The shortcut's boundary: -2.3026·(3 + 1) = -9.2104.
+    assert_eq!(bc_exp(&num("-9.2104"), 3).unwrap(), exact_result(0, 3));
+    assert_eq!(bc_exp(&num("-9.2103"), 3).unwrap().format_obase(10), "0");
+    // `j`: an order outside `i64` is rejected unless the result truncates to 0
+    // (|n| >= 3·⌈|x|⌉ and |n| >= 4·(scale + 1)); so is |x| above `EXP_ARG_MAX` (x ≠ 0).
+    assert_eq!(
+        bc_bessel(&num("9223372036854775808"), &num("1"), 0).unwrap(),
+        exact_result(0, 0)
+    );
+    assert_eq!(
+        bc_bessel(&num("-9223372036854775808"), &num("1"), 0).unwrap(),
+        exact_result(0, 0)
+    );
+    assert_eq!(
+        bc_bessel(&num("9223372036854775808"), &num("1"), 3).unwrap(),
+        exact_result(0, 3)
+    );
+    let big_x = num("3074457345618258603");
+    assert_eq!(bc_bessel(&num("9223372036854775808"), &big_x, 0), too_large);
+    assert_eq!(bc_bessel(&num("1"), &num("2000000001"), 0), too_large);
+    assert_eq!(bc_bessel(&num("1"), &num("-2000000001"), 0), too_large);
+    // The shortcut's boundary at scale 0: |n| >= 4 and |n| >= 3·⌈|x|⌉.
+    assert_eq!(
+        bc_bessel(&num("4"), &num("1"), 0).unwrap(),
+        exact_result(0, 0)
+    );
+    assert_eq!(
+        bc_bessel(&num("3"), &num("1"), 0).unwrap().format_obase(10),
+        "0"
+    );
+}

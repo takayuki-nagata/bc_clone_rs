@@ -28,7 +28,9 @@ impl fmt::Display for RuntimeError {
             }
             Self::ExponentTooLarge => f.write_str("exponent too large in raise"),
             Self::ScaleTooLarge => f.write_str("scale too large"),
-            Self::MathArgumentTooLarge => f.write_str("argument too large"),
+            Self::MathArgumentTooLarge | Self::MathPrecisionExhausted => {
+                f.write_str("argument too large")
+            }
             Self::NestingTooDeep => f.write_str("nesting too deep"),
             Self::BaseOutOfRange => f.write_str("base out of range"),
         }

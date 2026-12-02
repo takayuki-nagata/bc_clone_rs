@@ -536,90 +536,165 @@ impl Evaluator {
         self.args_next(frames, code, n, fd, i + 1, vals, Ghost(gf), Ghost(acc.push(sv)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: x }), Ghost(cx))
     }
 
-    /// A call of a `-l` function (no user function has the name): its arguments go on the stack.
-    /// The specification does not model `-l`, so nothing relates these frames.
+    /// A call that no user function answers, with the math library loaded (the specification's
+    /// `ev_call` without a function): `s`, `c`, `a`, `l` or `e` of an expression, or `j` of two,
+    /// pushes its frame and evaluates its first argument (`ev_math1`, `ev_math2`); any other is a
+    /// call of an undefined function.
     #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::rlimit(30)]
     #[allow(clippy::collapsible_if, reason = "Verus does not support `let` chains")]
-    #[allow(clippy::ptr_arg, reason = "the error clones the name as a `String`")]
+    #[allow(clippy::ptr_arg, reason = "the precondition states the call node as `PNode::Call(*name, *args)`")]
     #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
-    fn math_start(&mut self, frames: &mut Vec<Frame>, code: &Rc<Code>, n: usize, name: &String, args: &[PArg], Ghost(g): Ghost<MG>, Ghost(cx): Ghost<MCx>) -> (r: (Step, Ghost<MG>))
+    fn math_start(&mut self, frames: &mut Vec<Frame>, code: &Rc<Code>, n: usize, name: &String, args: &Vec<PArg>, Ghost(g): Ghost<MG>, Ghost(cx): Ghost<MCx>) -> (r: (Step, Ghost<MG>))
         requires
             old(self).inv(),
             old(self).math_enabled,
+            !old(self).functions@.contains_key(*name),
             frames_ok(old(frames)@, old(self).eval_depth, cx.d0),
             wants(old(frames)@, cx.d0),
+            n < code.nodes@.len(),
+            code.nodes@[n as int] == PNode::Call(*name, *args),
         ensures
             final(self).inv(),
             frames_ok(final(frames)@, final(self).eval_depth, cx.d0),
             step_ok(r.0, final(frames)@, cx.d0),
-            !m_node(*old(self), old(frames)@, *code, cx.nodes, n, g, cx.goal),
+            m_node(*old(self), old(frames)@, *code, cx.nodes, n, g, cx.goal) ==> m_step(*final(self), final(frames)@, *code, cx.nodes, r.0, r.1@, cx.goal, cx.d0),
     {
-        let ghost d0 = cx.d0;
+        let ghost nodes = cx.nodes; let ghost goal = cx.goal;
+        let ghost hyp = m_node(*self, frames@, *code, nodes, n, g, goal);
+        let ghost parent = bs_ev_node(nodes, n, g.s);
+        let ghost sname = text_view(*name);
+        let ghost sargs = match nodes[n as int] { Node::Call(_, a) => a, _ => Seq::empty() };
+        proof {
+            if hyp {
+                lemma_den_done(g.ks, parent);
+                assert(r_node(code.nodes@[n as int], nodes[n as int]));
+                assert(r_args(args@, sargs));
+                lemma_func_absent(self.functions@, g.s.funcs, *name);
+                assert(g.s.mathlib);
+                if args@.len() > 0 {
+                    assert(r_arg(args@[0], sargs[0]));
+                    if args@.len() > 1 {
+                        assert(r_args(args@.drop_first(), sargs.drop_first()));
+                        assert(args@.drop_first()[0] == args@[1]);
+                        assert(sargs.drop_first()[0] == sargs[1]);
+                        assert(r_arg(args@[1], sargs[1]));
+                    }
+                }
+            }
+        }
         let nb = name.as_str().as_bytes();
-        let ghost f0 = frames@;
+        proof { assert(nb@ == sname); }
         if nb.len() == 1 && args.len() == 1 {
             let c = nb[0];
             if c == 115 || c == 99 || c == 97 || c == 108 || c == 101 {
                 if let PArg::Expr(e) = &args[0] {
                     let e = *e;
-                    frames.push(Frame::Math1(n));
-                    proof { assert(frames@.drop_last() =~= f0); assert(frames_ok(frames@, self.eval_depth, d0)); }
-                    return (Step::Eval(e), Ghost(g));
+                    let ghost k = K::Math1(sname);
+                    proof {
+                        if hyp {
+                            assert(math1_name(sname));
+                            assert(is_math1(sname, sargs));
+                            lemma_step_call_math1(nodes, n, sname, sargs, g.s);
+                        }
+                    }
+                    return self.push_sub(frames, code, Frame::Math1(n), e, Ghost(k), Ghost(g), Ghost(parent), Ghost(cx));
                 }
             }
         }
         if nb.len() == 1 && nb[0] == 106 && args.len() == 2 {
             if let PArg::Expr(e) = &args[0] {
-                if let PArg::Expr(_) = &args[1] {
+                if let PArg::Expr(e2) = &args[1] {
                     let e = *e;
-                    frames.push(Frame::MathJ1(n));
-                    proof { assert(frames@.drop_last() =~= f0); assert(frames_ok(frames@, self.eval_depth, d0)); }
-                    return (Step::Eval(e), Ghost(g));
+                    let ghost k = K::MathJ1(nodes, sname, *e2);
+                    proof {
+                        if hyp {
+                            assert(sname =~= seq![106u8]);
+                            assert(!is_math1(sname, sargs));
+                            assert(is_math2(sname, sargs));
+                            lemma_step_call_math2(nodes, n, sname, sargs, g.s);
+                        }
+                    }
+                    return self.push_sub(frames, code, Frame::MathJ1(n), e, Ghost(k), Ghost(g), Ghost(parent), Ghost(cx));
                 }
             }
         }
-        (Step::Ret(Err(BcError::Runtime { kind: RuntimeError::UndefinedFunction(name.clone()), func: None })), Ghost(g))
+        let r = Err(BcError::Runtime { kind: RuntimeError::UndefinedFunction(name.clone()), func: None });
+        proof {
+            if hyp {
+                assert(!is_math1(sname, sargs));
+                assert(!is_math2(sname, sargs));
+                lemma_step_call_undefined(nodes, n, sname, sargs, g.s);
+                assert(with_depth(g.s, self.eval_depth as u64) == g.s);
+            }
+        }
+        (Step::Ret(r), Ghost(MG { nodes: nodes, ks: g.ks, s: g.s, x: parent }))
     }
 
-    /// `j(n, x)`.
-    pub(super) fn finish_bessel(&self, n: &BCNum, x: &BCNum) -> (r: Result<BCNum, BcError>)
+    /// The result of `-l`'s function: `Ok` with the computed value, or the error of `kind`.
+    fn math_result(res: Result<BCNum, RuntimeError>) -> (r: Result<BCNum, BcError>)
+        ensures
+            r == as_bc(res),
+    {
+        match res {
+            Ok(v) => Ok(v),
+            Err(kind) => Err(BcError::Runtime { kind, func: None }),
+        }
+    }
+
+    /// `j(n, x)`: the specification's `math_er` of the values `sa` and `sb` of the arguments.
+    #[verifier::rlimit(40)]
+    pub(super) fn finish_bessel(&self, n: &BCNum, x: &BCNum, Ghost(sa): Ghost<SpecNum>, Ghost(sb): Ghost<SpecNum>, Ghost(st): Ghost<SpecState>) -> (r: Result<BCNum, BcError>)
         requires
             self.inv(),
             n.scale <= BC_SCALE_MAX,
             x.scale <= BC_SCALE_MAX,
         ensures
             r is Ok ==> r->Ok_0.scale <= BC_SCALE_MAX,
-            r is Ok ==> r->Ok_0.scale == self.scale,
-            r is Ok ==> math_ok(seq![106u8], r->Ok_0),
+            (r_state(*self, st) && r_num(*n, sa) && r_num(*x, sb))
+                ==> r_result(r, *self, math_er(st, seq![106u8], sa, sb), self.eval_depth),
     {
-        match bc_bessel(n, x, self.scale) {
-            Ok(v) => {
-                proof {
-                    let j = seq![106u8];
-                    assert(j[0] == 106u8);
-                    assert(j != seq![115u8] && j != seq![99u8] && j != seq![97u8] && j != seq![108u8] && j != seq![101u8]) by {
-                        assert(seq![115u8][0] == 115u8 && seq![99u8][0] == 99u8 && seq![97u8][0] == 97u8);
-                        assert(seq![108u8][0] == 108u8 && seq![101u8][0] == 101u8);
-                    }
-                    lemma_math_ok(j, *n, *x, v);
+        let res = bc_bessel(n, x, self.scale);
+        proof {
+            if r_state(*self, st) && r_num(*n, sa) && r_num(*x, sb) {
+                let s = self.scale as u32;
+                let j = seq![106u8];
+                lemma_r_num_bessel(n, x, sa, sb, s);
+                assert(j != seq![115u8] && j != seq![99u8] && j != seq![97u8] && j != seq![108u8] && j != seq![101u8]) by {
+                    assert(seq![115u8][0] == 115u8 && seq![99u8][0] == 99u8 && seq![97u8][0] == 97u8);
+                    assert(seq![108u8][0] == 108u8 && seq![101u8][0] == 101u8 && j[0] == 106u8);
                 }
-                Ok(v)
-            },
-            Err(kind) => Err(BcError::Runtime { kind, func: None }),
+                if res is Ok {
+                    if bessel_tiny(n, x, s as nat) {
+                        bc_spec::reals::lemma_num_of(0, s);
+                    } else {
+                        bc_spec::reals::lemma_num_of(trunc_r(bessel_int_r(bessel_order(n), bcnum_real(x)) * (spec_num::pow10(s as nat) as real)), s);
+                    }
+                }
+                assert(math_matches(res, j, sa, sb, s));
+                lemma_math_value(*self, st, res, j, sa, sb, s);
+            }
         }
+        Self::math_result(res)
     }
 
-    /// `s`, `c`, `a`, `l` or `e` of `x` (the `-l` function called at node `n`).
-    pub(super) fn finish_math1(&self, code: &Rc<Code>, n: usize, x: BCNum) -> (r: Result<BCNum, BcError>)
+    /// `s`, `c`, `a`, `l` or `e` (`sname`, the name of the call at node `n`) of `x`: the
+    /// specification's `math_er` of the argument's value `sa`, with the `scale` in effect.
+    #[verifier::rlimit(60)]
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    pub(super) fn finish_math1(&self, code: &Rc<Code>, n: usize, x: BCNum, Ghost(sname): Ghost<SpecName>, Ghost(sa): Ghost<SpecNum>, Ghost(st): Ghost<SpecState>) -> (r: Result<BCNum, BcError>)
         requires
             self.inv(),
             x.scale <= BC_SCALE_MAX,
         ensures
             r is Ok ==> r->Ok_0.scale <= BC_SCALE_MAX,
-            r is Ok ==> r->Ok_0.scale == self.scale,
-            r is Ok && n < code.nodes@.len() ==> (code.nodes@[n as int] matches PNode::Call(name, _) && math_ok(text_view(name), r->Ok_0)),
+            (r_state(*self, st) && r_num(x, sa) && n < code.nodes@.len()
+                && (code.nodes@[n as int] matches PNode::Call(name, _) && text_view(name) == sname) && math1_name(sname))
+                ==> r_result(r, *self, math_er(st, sname, sa, sa), self.eval_depth),
     {
+        let ghost hyp = r_state(*self, st) && r_num(x, sa) && n < code.nodes@.len()
+            && (code.nodes@[n as int] matches PNode::Call(name, _) && text_view(name) == sname) && math1_name(sname);
         if n >= code.nodes.len() {
             return Err(BcError::Runtime { kind: RuntimeError::NestingTooDeep, func: None });
         }
@@ -633,30 +708,175 @@ impl Evaluator {
         }
         let c = nb[0];
         let scale = self.scale;
+        let ghost s = scale as u32;
+        let ghost p = spec_num::pow10(s as nat) as real;
+        let ghost xr = bcnum_real(&x);
+        proof {
+            if hyp {
+                assert(nb@ == sname);
+                assert(sname =~= seq![c]);
+                lemma_r_num_math(&x, sa, s);
+                assert(seq![115u8][0] == 115u8 && seq![99u8][0] == 99u8 && seq![97u8][0] == 97u8);
+                assert(seq![108u8][0] == 108u8 && seq![101u8][0] == 101u8);
+            }
+        }
         let res = if c == 115 {
-            bc_sin(&x, scale)
+            let r = bc_sin(&x, scale);
+            proof { if hyp { assert(sname =~= seq![115u8]); bc_spec::reals::lemma_num_of(trunc_r(sin_r(xr) * p), s); } }
+            r
         } else if c == 99 {
-            bc_cos(&x, scale)
+            let r = bc_cos(&x, scale);
+            proof { if hyp { assert(sname =~= seq![99u8]); bc_spec::reals::lemma_num_of(trunc_r(cos_r(xr) * p), s); } }
+            r
         } else if c == 97 {
-            bc_atan(&x, scale)
+            let r = bc_atan(&x, scale);
+            proof { if hyp { assert(sname =~= seq![97u8]); bc_spec::reals::lemma_num_of(trunc_r(atan_r(xr) * p), s); } }
+            r
         } else if c == 108 {
-            bc_ln(&x, scale)
+            let r = bc_ln(&x, scale);
+            proof {
+                if hyp {
+                    assert(sname =~= seq![108u8]);
+                    bc_spec::reals::lemma_num_of(trunc_r(ln_r(xr) * p), s);
+                    bc_spec::reals::lemma_num_of((1 - spec_num::pow10(s as nat)) * spec_num::pow10(s as nat), s);
+                }
+            }
+            r
         } else if c == 101 {
-            bc_exp(&x, scale)
+            let r = bc_exp(&x, scale);
+            proof {
+                if hyp {
+                    assert(sname =~= seq![101u8]);
+                    bc_spec::reals::lemma_num_of(trunc_r(exp_r(xr) * p), s);
+                    bc_spec::reals::lemma_num_of(0, s);
+                }
+            }
+            r
         } else {
             return Err(BcError::Runtime { kind: RuntimeError::UndefinedFunction(name.clone()), func: None });
         };
-        match res {
-            Ok(v) => {
-                proof {
-                    assert(nb@ =~= seq![c]);
-                    lemma_math_ok(text_view(*name), x, v, v);
-                }
-                Ok(v)
-            },
-            Err(kind) => Err(BcError::Runtime { kind, func: None }),
+        proof {
+            if hyp {
+                assert(math_matches(res, sname, sa, sa, s));
+                lemma_math_value(*self, st, res, sname, sa, sa, s);
+            }
         }
+        Self::math_result(res)
     }
+
+    /// With the value of the argument of `s`, `c`, `a`, `l` or `e` (`Frame::Math1`).
+    #[verifier::rlimit(30)]
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
+    #[allow(clippy::ptr_arg, reason = "every frame handler takes the machine's stack in the same form")]
+    pub(super) fn ret_math1(&mut self, frames: &mut Vec<Frame>, code: &Rc<Code>, n: usize, v: BCNum, Ghost(pop): Ghost<MPop>, Ghost(cx): Ghost<MCx>) -> (r: (Step, Ghost<MG>))
+        requires
+            old(self).inv(),
+            frames_ok(old(frames)@, old(self).eval_depth, cx.d0),
+            wants(old(frames)@, cx.d0),
+            v.scale <= BC_SCALE_MAX,
+        ensures
+            final(self).inv(),
+            frames_ok(final(frames)@, final(self).eval_depth, cx.d0),
+            step_ok(r.0, final(frames)@, cx.d0),
+            m_after(*old(self), old(frames)@, *code, cx.nodes, Frame::Math1(n), v, pop.k, pop.ks, pop.x, cx.goal) ==> m_step(*final(self), final(frames)@, *code, cx.nodes, r.0, r.1@, cx.goal, cx.d0),
+    {
+        let ghost k = pop.k; let ghost ks1 = pop.ks; let ghost x = pop.x; let ghost nodes = cx.nodes; let ghost goal = cx.goal;
+        let ghost hyp = m_after(*self, frames@, *code, nodes, Frame::Math1(n), v, k, ks1, x, goal);
+        let ghost y = apply(k, x);
+        let ghost sname = match k { K::Math1(s) => s, _ => Seq::empty() };
+        proof { if hyp { lemma_den_done(ks1, y); } }
+        let r = self.finish_math1(code, n, v, Ghost(sname), Ghost(x.val), Ghost(x.st));
+        (Step::Ret(r), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: y }))
+    }
+
+    /// With the value of the order of `j(n, x)` (`Frame::MathJ1`): evaluates `x`.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::rlimit(30)]
+    #[allow(clippy::collapsible_if, reason = "Verus does not support `let` chains")]
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
+    pub(super) fn ret_mathj1(&mut self, frames: &mut Vec<Frame>, code: &Rc<Code>, n: usize, v: BCNum, Ghost(pop): Ghost<MPop>, Ghost(cx): Ghost<MCx>) -> (r: (Step, Ghost<MG>))
+        requires
+            old(self).inv(),
+            frames_ok(old(frames)@, old(self).eval_depth, cx.d0),
+            wants(old(frames)@, cx.d0),
+            v.scale <= BC_SCALE_MAX,
+        ensures
+            final(self).inv(),
+            frames_ok(final(frames)@, final(self).eval_depth, cx.d0),
+            step_ok(r.0, final(frames)@, cx.d0),
+            m_after(*old(self), old(frames)@, *code, cx.nodes, Frame::MathJ1(n), v, pop.k, pop.ks, pop.x, cx.goal) ==> m_step(*final(self), final(frames)@, *code, cx.nodes, r.0, r.1@, cx.goal, cx.d0),
+    {
+        let ghost k = pop.k; let ghost ks1 = pop.ks; let ghost x = pop.x; let ghost nodes = cx.nodes; let ghost goal = cx.goal;
+        let ghost hyp = m_after(*self, frames@, *code, nodes, Frame::MathJ1(n), v, k, ks1, x, goal);
+        let ghost y = apply(k, x);
+        proof { if hyp { lemma_den_done(ks1, y); } }
+        if n < code.nodes.len() {
+            if let PNode::Call(_, args) = &code.nodes[n] {
+                if args.len() == 2 {
+                    if let PArg::Expr(e2) = &args[1] {
+                        let e2 = *e2;
+                        let ghost sname = match k { K::MathJ1(_, s, _) => s, _ => Seq::empty() };
+                        let ghost k2 = K::MathJ2(sname, x.val);
+                        let ghost g2 = MG { nodes: nodes, ks: ks1, s: x.st, x: x };
+                        return self.push_sub(frames, code, Frame::MathJ2(v), e2, Ghost(k2), Ghost(g2), Ghost(y), Ghost(cx));
+                    }
+                }
+            }
+        }
+        (Step::Ret(Ok(v)), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: y }))
+    }
+
+    /// With the value of `x` in `j(n, x)` (`Frame::MathJ2`, which holds the order's value).
+    #[verifier::rlimit(30)]
+    #[allow(clippy::too_many_arguments, reason = "the Ghost arguments of the refinement proof")]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables, reason = "used only by the proof, which a normal build erases"))]
+    #[allow(clippy::ptr_arg, reason = "every frame handler takes the machine's stack in the same form")]
+    pub(super) fn ret_mathj2(&mut self, frames: &mut Vec<Frame>, code: &Rc<Code>, a: BCNum, v: BCNum, Ghost(pop): Ghost<MPop>, Ghost(cx): Ghost<MCx>) -> (r: (Step, Ghost<MG>))
+        requires
+            old(self).inv(),
+            frames_ok(old(frames)@, old(self).eval_depth, cx.d0),
+            wants(old(frames)@, cx.d0),
+            v.scale <= BC_SCALE_MAX,
+            a.scale <= BC_SCALE_MAX,
+        ensures
+            final(self).inv(),
+            frames_ok(final(frames)@, final(self).eval_depth, cx.d0),
+            step_ok(r.0, final(frames)@, cx.d0),
+            m_after(*old(self), old(frames)@, *code, cx.nodes, Frame::MathJ2(a), v, pop.k, pop.ks, pop.x, cx.goal) ==> m_step(*final(self), final(frames)@, *code, cx.nodes, r.0, r.1@, cx.goal, cx.d0),
+    {
+        let ghost k = pop.k; let ghost ks1 = pop.ks; let ghost x = pop.x; let ghost nodes = cx.nodes; let ghost goal = cx.goal;
+        let ghost hyp = m_after(*self, frames@, *code, nodes, Frame::MathJ2(a), v, k, ks1, x, goal);
+        let ghost y = apply(k, x);
+        let ghost sa = match k { K::MathJ2(_, a) => a, _ => x.val };
+        proof { if hyp { lemma_den_done(ks1, y); } }
+        let r = self.finish_bessel(&a, &v, Ghost(sa), Ghost(x.val), Ghost(x.st));
+        (Step::Ret(r), Ghost(MG { nodes: nodes, ks: ks1, s: x.st, x: y }))
+    }
+}
+
+/// The production result of a `-l` function as an evaluation result.
+pub(crate) open spec fn as_bc(res: Result<BCNum, RuntimeError>) -> Result<BCNum, BcError> {
+    match res {
+        Ok(v) => Ok(v),
+        Err(kind) => Err(BcError::Runtime { kind, func: None }),
+    }
+}
+
+/// A result of `-l`'s function that matches the specification's `math_call` corresponds to its
+/// `math_er`.
+proof fn lemma_math_value(e: Evaluator, st: SpecState, res: Result<BCNum, RuntimeError>, name: Seq<u8>, a: SpecNum, b: SpecNum, s: u32)
+    requires
+        e.inv(),
+        r_state(e, st),
+        st.scale == s,
+        e.scale == s,
+        math_matches(res, name, a, b, s),
+    ensures
+        r_result(as_bc(res), e, math_er(st, name, a, b), e.eval_depth),
+{
+    assert(with_depth(st, e.eval_depth as u64) == st);
 }
 
 } // verus!

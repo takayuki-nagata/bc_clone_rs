@@ -16,7 +16,7 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 323 | 80 | 55 | 0 | 34 | 0 | 0 | 420 | 18 | 0 |
+| `bc_core` | engine | 326 | 81 | 49 | 0 | 34 | 0 | 0 | 433 | 18 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 15 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 18 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
@@ -24,7 +24,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 8 | 5 | 0 | 0 | 0 | 0 |
 | `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `bc_spec` | specification | 28 | 0 | 7 | 0 | 0 | 0 | 6 | 291 | 0 | 0 |
+| `bc_spec` | specification | 28 | 0 | 7 | 0 | 0 | 0 | 6 | 293 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
 ## Functions outside Verus
@@ -271,7 +271,6 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_core` | `trusted_bigint::big_view` | `crates/bc_core/src/trusted_bigint.rs` | uninterpreted spec |  |
 | `bc_core` | `trusted_dual::dual_verified` | `crates/bc_core/src/trusted_dual.rs` | `macro_rules!` |  |
 | `bc_core` | `trusted_dual::dual_verified` | `crates/bc_core/src/trusted_dual.rs` | `macro_rules!` |  |
-| `bc_core` | `trusted_math::atan_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
 | `bc_core` | `trusted_math::axiom_artanh_series` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
 | `bc_core` | `trusted_math::axiom_atan_half` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
 | `bc_core` | `trusted_math::axiom_atan_inverse` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
@@ -288,12 +287,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_core` | `trusted_math::axiom_sin_cos_periodic` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
 | `bc_core` | `trusted_math::axiom_sin_cos_series` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
 | `bc_core` | `trusted_math::axiom_sqrt` | `crates/bc_core/src/trusted_math.rs` | axiom |  |
-| `bc_core` | `trusted_math::bessel_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
-| `bc_core` | `trusted_math::cos_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
-| `bc_core` | `trusted_math::exp_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
-| `bc_core` | `trusted_math::ln_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
 | `bc_core` | `trusted_math::pi_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
-| `bc_core` | `trusted_math::sin_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
 | `bc_core` | `trusted_math::sqrt_r` | `crates/bc_core/src/trusted_math.rs` | uninterpreted spec |  |
 | `bc_core` | `trusted_std::<FunctionDefasClone>::clone` | `crates/bc_core/src/trusted_std.rs` | `assume_specification` |  |
 | `bc_core` | `trusted_std::axiom_string_obeys_cmp` | `crates/bc_core/src/trusted_std.rs` | axiom |  |
@@ -314,7 +308,7 @@ Verified functions whose termination is not proved (`exec_allows_no_decreases_cl
 - `crates/bc_core/src/eval/leaf.rs`: `eval::leaf::Evaluator::eval_leaf_ref`, `eval::leaf::Evaluator::exec_leaf_ref`
 - `crates/bc_core/src/eval/machine.rs`: `eval::machine::Evaluator::eval_ref`, `eval::machine::Evaluator::exec_ref`, `eval::machine::Evaluator::ret_ok`, `eval::machine::Evaluator::ret_stmt`, `eval::machine::Evaluator::run`, `eval::machine::Evaluator::step_ret`
 - `crates/bc_core/src/eval/machine/expr.rs`: `eval::machine::expr::Evaluator::assign_to_ref`, `eval::machine::expr::Evaluator::leaf_result`, `eval::machine::expr::Evaluator::push_frame`, `eval::machine::expr::Evaluator::push_sub`, `eval::machine::expr::Evaluator::ret_arrayidx`, `eval::machine::expr::Evaluator::ret_assignidx`, `eval::machine::expr::Evaluator::ret_binl`, `eval::machine::expr::Evaluator::ret_binr`, `eval::machine::expr::Evaluator::ret_opstore`, `eval::machine::expr::Evaluator::ret_rell`, `eval::machine::expr::Evaluator::ret_relr`, `eval::machine::expr::Evaluator::ret_store`, `eval::machine::expr::Evaluator::ret_unary`, `eval::machine::expr::Evaluator::ret_updateidx`, `eval::machine::expr::Evaluator::step_assign`, `eval::machine::expr::Evaluator::step_eval`, `eval::machine::expr::Evaluator::step_node`, `eval::machine::expr::Evaluator::step_update`
-- `crates/bc_core/src/eval/machine/func.rs`: `eval::machine::func::Evaluator::args_next`, `eval::machine::func::Evaluator::body_next`, `eval::machine::func::Evaluator::enter_call`, `eval::machine::func::Evaluator::math_start`, `eval::machine::func::Evaluator::ret_argval`, `eval::machine::func::Evaluator::ret_body`, `eval::machine::func::Evaluator::ret_call`, `eval::machine::func::Evaluator::step_call`
+- `crates/bc_core/src/eval/machine/func.rs`: `eval::machine::func::Evaluator::args_next`, `eval::machine::func::Evaluator::body_next`, `eval::machine::func::Evaluator::enter_call`, `eval::machine::func::Evaluator::math_start`, `eval::machine::func::Evaluator::ret_argval`, `eval::machine::func::Evaluator::ret_body`, `eval::machine::func::Evaluator::ret_call`, `eval::machine::func::Evaluator::ret_mathj1`, `eval::machine::func::Evaluator::step_call`
 - `crates/bc_core/src/eval/machine/quick.rs`: `eval::machine::quick::Evaluator::quick_loop`
 - `crates/bc_core/src/eval/machine/stmt.rs`: `eval::machine::stmt::Evaluator::leaf_stmt`, `eval::machine::stmt::Evaluator::list_next`, `eval::machine::stmt::Evaluator::loop_start`, `eval::machine::stmt::Evaluator::push_sub_s`, `eval::machine::stmt::Evaluator::ret_exprstmt`, `eval::machine::stmt::Evaluator::ret_ifcond`, `eval::machine::stmt::Evaluator::ret_loopcond`, `eval::machine::stmt::Evaluator::ret_return`, `eval::machine::stmt::Evaluator::step_exec`, `eval::machine::stmt::Evaluator::step_stmt`
 - `crates/bc_core/src/eval/unit.rs`: `eval::unit::Evaluator::exec_items_ref`
