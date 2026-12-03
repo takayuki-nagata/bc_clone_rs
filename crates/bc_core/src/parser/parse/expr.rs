@@ -635,7 +635,7 @@ impl Parser {
     }
 
     /// Parses primary expressions (literals, variables, built-ins, calls).
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(80)]
     #[verifier::exec_allows_no_decreases_clause]
     fn parse_primary(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires

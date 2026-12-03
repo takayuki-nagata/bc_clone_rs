@@ -173,7 +173,8 @@ pub(crate) open spec fn r_parsed(parsed: Result<Vec<usize>, BcError>, ext: Seq<(
 }
 
 /// The outcome of a unit corresponds to the specification's step from `rs` to `rs2`, unless the
-/// specification leaves its model there (it ran out of fuel).
+/// specification leaves its model there (its evaluation ran out of fuel; its parsing does not,
+/// `bc_spec::parser_fuel`).
 pub(crate) open spec fn r_outcome(r: UnitOutcome, e: Evaluator, rs: RunState, rs2: RunState) -> bool {
     !rs2.not_modeled ==> r_top(e, rs2.st) && !rs2.not_modeled && match r {
         UnitOutcome::Completed => !rs2.quit && !rs2.write_failed && rs2.errors == rs.errors,
@@ -388,7 +389,7 @@ impl Evaluator {
     /// error. Its postcondition is the refinement theorem of a unit given the result `p` of
     /// parsing it (`r_parsed`, which `parse_unit_ref` establishes).
     #[verifier::exec_allows_no_decreases_clause]
-    #[verifier::rlimit(50)]
+    #[verifier::rlimit(90)]
     #[allow(
         clippy::too_many_arguments,
         reason = "three of them are the Ghost arguments of the refinement proof"

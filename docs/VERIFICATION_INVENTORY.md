@@ -24,7 +24,7 @@ Every production function of the workspace and the examples belongs to one tier;
 | `bc_build_info` | product | 0 | 0 | 0 | 0 | 4 | 4 | 0 | 0 | 0 | 0 |
 | `m5stamp_c3_bc` | product | 0 | 0 | 0 | 0 | 8 | 5 | 0 | 0 | 0 | 0 |
 | `bc_wasm` | product | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| `bc_spec` | specification | 28 | 0 | 7 | 0 | 0 | 0 | 6 | 293 | 0 | 0 |
+| `bc_spec` | specification | 28 | 0 | 7 | 0 | 0 | 0 | 6 | 339 | 0 | 0 |
 | `bc_inventory` | tool | 6 | 0 | 0 | 0 | 0 | 0 | 43 | 12 | 0 | 0 |
 
 ## Functions outside Verus

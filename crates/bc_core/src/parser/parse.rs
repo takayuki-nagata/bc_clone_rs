@@ -582,7 +582,8 @@ proof fn lemma_tokenize_wf(t: Seq<u8>)
 pub(crate) type ParsedUnit = (Result<Vec<usize>, BcError>, Vec<(usize, String)>, Code);
 
 /// Parses a unit of at most `BC_UNIT_MAX` bytes: the statements or the error, and the extension
-/// uses, are those of the specification's `parse_unit`, unless the specification runs out of fuel.
+/// uses, are those of the specification's `parse_unit`, which does not run out of fuel on such a
+/// unit (`bc_spec::parser_fuel::lemma_parse_unit_fuel`).
 pub(crate) fn parse_unit_ref(unit: &[u8], policy: ExtensionPolicy, max_depth: usize, Ghost(cfg): Ghost<GCfg>) -> (r: ParsedUnit)
     requires
         unit@.len() <= 1_000_000_000,
@@ -590,7 +591,7 @@ pub(crate) fn parse_unit_ref(unit: &[u8], policy: ExtensionPolicy, max_depth: us
         (policy != ExtensionPolicy::Allow) == cfg.record_extensions,
         max_depth as u64 == cfg.max_depth,
     ensures
-        pdone(parse_unit(tokenize(unit@), cfg)) ==> r_parsed(r.0, r.1@, r.2, parse_unit(tokenize(unit@), cfg)),
+        r_parsed(r.0, r.1@, r.2, parse_unit(tokenize(unit@), cfg)),
 {
     let ghost toks = tokenize(unit@);
     let ghost st0 = PState { cur: 0usize, depth: 0u64, last_line: 1u64, loop_depth: 0u64, in_function: false, ext: seq![], nodes: bc_spec::eval::arena_empty() };
@@ -626,10 +627,10 @@ pub(crate) fn parse_unit_ref(unit: &[u8], policy: ExtensionPolicy, max_depth: us
     let code = Code { nodes: parser.nodes };
     proof {
         let whole = parse_unit(toks, cfg);
-        if pdone(whole) {
-            assert(whole == p_program(toks, cfg, st0, seq![], 0x4000_0000_0000_0000u64));
-            assert(whole == p);
-        }
+        bc_spec::parser_fuel::lemma_parse_unit_fuel(unit@, cfg);
+        assert(pdone(whole));
+        assert(whole == p_program(toks, cfg, st0, seq![], 0x4000_0000_0000_0000u64));
+        assert(whole == p);
     }
     (res, ext, code)
 }

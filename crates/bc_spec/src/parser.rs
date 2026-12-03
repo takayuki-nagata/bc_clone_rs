@@ -8,7 +8,9 @@
 //! extension uses, and the nesting checks (`depth` and expression heights against
 //! `max_depth`). Every function takes `fuel` and passes `fuel - 1` to the functions it calls,
 //! which makes termination evident; running out of fuel is reported as `PErr::out_of_fuel`
-//! (the oracle treats it as "not modeled").
+//! (the oracle treats it as "not modeled"). It never happens on a unit of at most `BC_UNIT_MAX`
+//! bytes: the fuel bounds the depth of the calls, and `parser_fuel` proves that this depth stays
+//! below `16 * (tokens + 1)`.
 //!
 //! Correspondence with `parser::Expr` / `parser::Stmt`: `Node::Number`, `Var`, `Array`
 //! (`ArrayAccess`), `Reg` (`RegisterAccess`), `Neg` (`UnaryOp('-')`), `Binary` (`BinaryOp`),

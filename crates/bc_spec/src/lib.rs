@@ -20,7 +20,8 @@
 //! **For the refinement proofs** of `bc_core`: `fuel` proves that a result
 //! that did not run out of fuel stays the same with more fuel, and `values` that the evaluator
 //! uses numbers only through their L0 values, and `format` that `format_num`
-//! writes the L0 output definition `l0_format` of the value.
+//! writes the L0 output definition `l0_format` of the value. `parser_fuel` proves that parsing a
+//! unit of at most `BC_UNIT_MAX` bytes does not run out of fuel, so only evaluation can.
 //!
 //! **Writing rules** (forced by `exec_spec_verified!`):
 //! - recurse on `drop_first`, not on an index `i + 1`;
@@ -77,6 +78,8 @@ pub mod lexer_lemmas;
 pub mod num;
 pub mod output;
 pub mod parser;
+#[cfg(verus_keep_ghost)]
+pub mod parser_fuel;
 pub mod persist;
 pub mod power;
 pub mod reals;

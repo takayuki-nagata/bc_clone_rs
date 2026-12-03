@@ -45,7 +45,7 @@ pub struct Device {
 }
 
 /// Everything a run of `bc_clone` makes observable. `not_modeled` marks a run that left the
-/// specification (it ran out of fuel).
+/// specification (its evaluation ran out of fuel; parsing a unit does not, `parser_fuel`).
 pub struct Outcome {
     pub stdout: Seq<u8>,
     pub stderr: Seq<u8>,
@@ -158,6 +158,8 @@ pub open spec fn run_parse_result(opts: Options, rs: RunState, source: Seq<u8>, 
     let st0 = unit_start(opts, rs.st);
     let reject = opts.reject_extensions;
     let st1 = with_err(st0, bytes_add(st0.err, ext_diags(p.st.ext, source, first, reject)));
+    // Not taken: `run_unit` parses only units within `BC_UNIT_MAX`, and those do not run out of
+    // fuel (`parser_fuel::lemma_parse_unit_fuel`).
     if p.err.out_of_fuel {
         RunState { st: st1, errors: rs.errors, quit: true, write_failed: false, not_modeled: true }
     } else if reject && p.st.ext.len() > 0 && p.ok {
