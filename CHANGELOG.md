@@ -90,8 +90,11 @@ assume.
   that it never runs out on a unit of at most 10^9 bytes, so the theorem of the parser no longer
   assumes that the
   specification finished, and a run leaves the model only when its evaluation runs out of fuel
-  (or a `-l` function gives up). That the production parser itself terminates is still not
-  proved. Behavior is unchanged.
+  (or a `-l` function gives up). Behavior is unchanged.
+- **The parser is proved to terminate.** Every function of the production parser has a
+  `decreases` clause (the tokens left, and a level for the calls made before a token is
+  consumed), so parsing a unit is proved to end and to give the specification's
+  `parse_unit`; it was partial correctness before. Behavior is unchanged.
 - **The refinement theorems cover `-l`.** A call of `s`, `c`, `a`, `l`, `e` or `j` is proved
   to give the specification's value of the function (the exact value truncated toward zero) or
   its argument error, and the theorems of `InputRun` (`bc_clone -l`), `Session` (the C API and

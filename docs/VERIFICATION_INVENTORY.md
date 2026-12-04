@@ -16,7 +16,7 @@ Every production function of the workspace and the examples belongs to one tier;
 
 | Crate | Role | Verus | Verus (partial) | assumed | Kani | Miri | shim | uncovered | proof/spec | bridge | assume/admit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bc_core` | engine | 326 | 81 | 49 | 0 | 34 | 0 | 0 | 433 | 18 | 0 |
+| `bc_core` | engine | 357 | 50 | 49 | 0 | 34 | 0 | 0 | 433 | 18 | 0 |
 | `bc_clone` | product | 0 | 0 | 0 | 0 | 15 | 3 | 0 | 0 | 0 | 0 |
 | `bc_c_api` | product | 0 | 0 | 0 | 1 | 18 | 4 | 0 | 0 | 0 | 0 |
 | `bc_zephyr` | product | 0 | 0 | 0 | 0 | 17 | 5 | 0 | 0 | 0 | 0 |
@@ -314,11 +314,6 @@ Verified functions whose termination is not proved (`exec_allows_no_decreases_cl
 - `crates/bc_core/src/eval/unit.rs`: `eval::unit::Evaluator::exec_items_ref`
 - `crates/bc_core/src/mathlib/ln.rs`: `mathlib::ln::ln_ball`
 - `crates/bc_core/src/mathlib/series.rs`: `mathlib::series::sum_series`
-- `crates/bc_core/src/parser/parse.rs`: `parser::parse::Parser::skip_newlines`
-- `crates/bc_core/src/parser/parse/expr.rs`: `parser::parse::expr::Parser::parse_argument_list`, `parser::parse::expr::Parser::parse_builtin`, `parser::parse::expr::Parser::parse_call`, `parser::parse::expr::Parser::parse_expr_precedence`, `parser::parse::expr::Parser::parse_expr_precedence_inner`, `parser::parse::expr::Parser::parse_named_expression`, `parser::parse::expr::Parser::parse_named_tail`, `parser::parse::expr::Parser::parse_parenthesized`, `parser::parse::expr::Parser::parse_prefix`, `parser::parse::expr::Parser::parse_primary`, `parser::parse::expr::Parser::parse_subscript`
-- `crates/bc_core/src/parser/parse/func.rs`: `parser::parse::func::Parser::parse_define_list`, `parser::parse::func::Parser::parse_function`, `parser::parse::func::Parser::parse_function_body`, `parser::parse::func::Parser::parse_function_stmts`
-- `crates/bc_core/src/parser/parse/list.rs`: `parser::parse::list::Parser::parse_input_item`, `parser::parse::list::Parser::parse_program_ref`, `parser::parse::list::Parser::parse_semicolon_list`, `parser::parse::list::Parser::parse_statement_list`
-- `crates/bc_core/src/parser/parse/stmt.rs`: `parser::parse::stmt::Parser::parse_block`, `parser::parse::stmt::Parser::parse_cond`, `parser::parse::stmt::Parser::parse_expr_stmt`, `parser::parse::stmt::Parser::parse_for`, `parser::parse::stmt::Parser::parse_if`, `parser::parse::stmt::Parser::parse_loop_body`, `parser::parse::stmt::Parser::parse_return`, `parser::parse::stmt::Parser::parse_return_stmt`, `parser::parse::stmt::Parser::parse_statement`, `parser::parse::stmt::Parser::parse_statement_inner`, `parser::parse::stmt::Parser::parse_while`
 
 ## Violations
 

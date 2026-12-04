@@ -395,7 +395,6 @@ impl Parser {
     }
 
     /// Skips sequence of newline tokens.
-    #[verifier::exec_allows_no_decreases_clause]
     fn skip_newlines(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -412,6 +411,7 @@ impl Parser {
                 cur.depth == st.depth,
                 forall|f: u64| #![trigger p_skip_newlines(toks, st, f)] pdone(p_skip_newlines(toks, st, f)) ==>
                     exists|g: u64| #![trigger p_skip_newlines(toks, cur, g)] p_skip_newlines(toks, cur, g) == p_skip_newlines(toks, st, f),
+            decreases toks.len() - cur.cur,
         {
             let ghost c0 = cur;
             if !matches!(self.current_token.token_type, TokenType::Newline) {

@@ -303,7 +303,6 @@ impl Parser {
     /// Implements Precedence Climbing algorithm. Each call is one level of nesting: it is
     /// counted on entry, so deeply nested input is rejected before its tree is built, and the
     /// height of the result is checked against `max_depth` (`docs/COMPATIBILITY.md` §2).
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_expr_precedence(&mut self, min_prec: i8, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -312,6 +311,7 @@ impl Parser {
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             r.0 matches Ok((_, h)) ==> h <= final(self).max_depth,
             forall|f: u64| #![trigger p_expr_prec(toks, cfg, st, min_prec, f)] pdone(p_expr_prec(toks, cfg, st, min_prec, f)) ==> p_expr_prec(toks, cfg, st, min_prec, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 6,
     {
         if !verified_nesting_within_limit(self.depth, 1, self.max_depth) {
             return (Err(self.too_deep_error(Ghost(toks), Ghost(cfg), Ghost(st))), Ghost(too_deep(st)));
@@ -346,7 +346,6 @@ impl Parser {
         }
     }
 
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_expr_precedence_inner(&mut self, min_prec: i8, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -355,6 +354,7 @@ impl Parser {
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             r.0 matches Ok((_, h)) ==> h + st.depth <= final(self).max_depth,
             forall|f: u64| #![trigger p_inner(toks, cfg, st, min_prec, f)] pdone(p_inner(toks, cfg, st, min_prec, f)) ==> p_inner(toks, cfg, st, min_prec, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 5,
     {
         let (res, Ghost(p)) = self.parse_prefix(Ghost(toks), Ghost(cfg), Ghost(st));
         let (mut left, mut height) = match res {
@@ -389,6 +389,7 @@ impl Parser {
                 min_prec >= 0,
                 forall|f: u64| #![trigger p_inner(toks, cfg, st, min_prec, f)] pdone(p_inner(toks, cfg, st, min_prec, f)) ==>
                     exists|g: u64| #![trigger p_expr_loop(toks, cfg, cur, node, sh, min_prec, g)] p_expr_loop(toks, cfg, cur, node, sh, min_prec, g) == p_inner(toks, cfg, st, min_prec, f),
+            decreases toks.len() - cur.cur,
         {
             let ghost (c, n0, h0) = (cur, node, sh);
             let (op_prec, is_assign, next_min_prec) = infix_info(self.current_token.token_type);
@@ -469,13 +470,13 @@ impl Parser {
     }
 
     /// Parses prefixes (unary operators).
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_prefix(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_prefix(toks, cfg, st, f)] pdone(p_prefix(toks, cfg, st, f)) ==> p_prefix(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 4,
     {
         let ghost t = cur_tok(toks, st);
         if matches!(self.current_token.token_type, TokenType::Minus) {
@@ -548,7 +549,6 @@ impl Parser {
     }
 
     /// Parses `( expression )` after the keyword or name that precedes it.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_parenthesized(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -557,6 +557,7 @@ impl Parser {
             r.0 matches Ok((_, h)) ==> h <= final(self).max_depth,
             r.0 is Ok ==> r.1@.st.nodes.s.len() - st.nodes.s.len() + 1 <= r.1@.st.cur - st.cur,
             forall|f: u64| #![trigger p_parenthesized(toks, cfg, st, f)] pdone(p_parenthesized(toks, cfg, st, f)) ==> p_parenthesized(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost e = s_eat(toks, st, Tok::Lparen);
         match self.eat(TokenType::Lparen, Ghost(toks), Ghost(cfg), Ghost(st)) {
@@ -593,7 +594,6 @@ impl Parser {
 
     /// Parses a keyword followed by a parenthesized expression: `length`, `sqrt` or `scale`
     /// (`which` is 0, 1 or 2).
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_builtin(&mut self, which: u8, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -601,6 +601,7 @@ impl Parser {
         ensures
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_builtin(toks, cfg, st, which, f)] pdone(p_builtin(toks, cfg, st, which, f)) ==> p_builtin(toks, cfg, st, which, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let kind = self.current_token.token_type;
         let ghost e = s_eat(toks, st, cur_tok(toks, st).kind);
@@ -636,13 +637,13 @@ impl Parser {
 
     /// Parses primary expressions (literals, variables, built-ins, calls).
     #[verifier::rlimit(80)]
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_primary(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_primary(toks, cfg, st, f)] pdone(p_primary(toks, cfg, st, f)) ==> p_primary(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 3,
     {
         let ghost t = cur_tok(toks, st);
         let k = self.current_token.token_type;
@@ -738,7 +739,6 @@ impl Parser {
     }
 
     /// Parses a function call `name(args)`.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_call(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -746,6 +746,7 @@ impl Parser {
         ensures
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_call(toks, cfg, st, f)] pdone(p_call(toks, cfg, st, f)) ==> p_call(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost n = s_eat_name(toks, cfg, st);
         let name = match self.eat_name(Ghost(toks), Ghost(cfg), Ghost(st)) {
@@ -801,13 +802,13 @@ impl Parser {
 
     /// Parses a named expression, then a postfix `++`/`--` or an assignment that binds to it.
     #[verifier::rlimit(40)]
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_named_tail(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_named_tail(toks, cfg, st, f)] pdone(p_named_tail(toks, cfg, st, f)) ==> p_named_tail(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 2,
     {
         let (res, Ghost(a)) = self.parse_named_expression(Ghost(toks), Ghost(cfg), Ghost(st));
         let (target, target_h) = match res {
@@ -905,7 +906,6 @@ impl Parser {
     }
 
     /// Parses variables, arrays, or register accesses.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_named_expression(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -913,6 +913,7 @@ impl Parser {
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             r.0 matches Ok((_, h)) ==> h <= final(self).max_depth + 1,
             forall|f: u64| #![trigger p_named(toks, cfg, st, f)] pdone(p_named(toks, cfg, st, f)) ==> p_named(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost t = cur_tok(toks, st);
         let k = self.current_token.token_type;
@@ -954,7 +955,6 @@ impl Parser {
     }
 
     /// Parses `[ expression ]` after the array name `name`.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_subscript(&mut self, name: String, Ghost(sname): Ghost<GBytes>, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(usize, usize), BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -963,6 +963,7 @@ impl Parser {
             r_eres(r.0, *final(self), toks, cfg, st, r.1@),
             r.0 matches Ok((x, h)) ==> h <= final(self).max_depth + 1,
             forall|f: u64| #![trigger p_subscript(toks, cfg, st, sname, f)] pdone(p_subscript(toks, cfg, st, sname, f)) ==> p_subscript(toks, cfg, st, sname, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost e = s_eat(toks, st, Tok::Lbracket);
         match self.eat(TokenType::Lbracket, Ghost(toks), Ghost(cfg), Ghost(st)) {
@@ -1007,7 +1008,6 @@ impl Parser {
     }
 
     /// Parses function call argument list; the height is that of the highest argument.
-    #[verifier::exec_allows_no_decreases_clause]
     #[allow(clippy::type_complexity, reason = "every parser function returns its result with the Ghost result of the specification")]
     fn parse_argument_list(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<(Vec<PArg>, usize), BcError>, Ghost<GResult>))
         requires
@@ -1015,6 +1015,7 @@ impl Parser {
         ensures
             r_ares(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_arg_list(toks, cfg, st, seq![], 0u64, f)] pdone(p_arg_list(toks, cfg, st, seq![], 0u64, f)) ==> p_arg_list(toks, cfg, st, seq![], 0u64, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 7,
     {
         let mut args: Vec<PArg> = Vec::new();
         let mut height: usize = 0;
@@ -1037,6 +1038,7 @@ impl Parser {
                 height as u64 == sh,
                 height <= self.max_depth + 1,
                 al_chain(toks, cfg, st, cur, acc, sh),
+            decreases toks.len() - cur.cur,
         {
             let ghost (c, a0, h0) = (cur, acc, sh);
             let ghost old_args = args@;

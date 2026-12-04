@@ -95,13 +95,13 @@ impl Parser {
 
 impl Parser {
     /// Parses one statement as one level of nesting.
-    #[verifier::exec_allows_no_decreases_clause]
     pub(super) fn parse_statement(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_statement(toks, cfg, st, f)] pdone(p_statement(toks, cfg, st, f)) ==> p_statement(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 9,
     {
         if !verified_nesting_within_limit(self.depth, 1, self.max_depth) {
             return (Err(self.too_deep_error(Ghost(toks), Ghost(cfg), Ghost(st))), Ghost(too_deep(st)));
@@ -137,13 +137,13 @@ impl Parser {
     }
 
     /// Parses a loop body, tracking the loop nesting for `break`.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_loop_body(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_loop_body(toks, cfg, st, f)] pdone(p_loop_body(toks, cfg, st, f)) ==> p_loop_body(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 10,
     {
         let outer = self.loop_depth;
         self.loop_depth = if outer < usize::MAX { outer + 1 } else { outer };
@@ -176,13 +176,13 @@ impl Parser {
     }
 
     #[verifier::rlimit(60)]
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_statement_inner(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_statement_inner(toks, cfg, st, f)] pdone(p_statement_inner(toks, cfg, st, f)) ==> p_statement_inner(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 8,
     {
         let t = self.current_token.token_type;
         if matches!(t, TokenType::String) {
@@ -316,7 +316,6 @@ impl Parser {
     }
 
     /// Parses `return`, which must be inside a function.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_return_stmt(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -358,7 +357,6 @@ impl Parser {
     }
 
     /// Parses `{ statement_list }`.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_block(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -366,6 +364,7 @@ impl Parser {
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_block(toks, cfg, st, f)] pdone(p_block(toks, cfg, st, f)) ==> p_block(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost e = s_eat(toks, st, Tok::Lbrace);
         match self.eat(TokenType::Lbrace, Ghost(toks), Ghost(cfg), Ghost(st)) {
@@ -410,7 +409,6 @@ impl Parser {
     }
 
     /// Parses an expression statement; a relational one is a GNU extension.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_expr_stmt(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -449,7 +447,6 @@ impl Parser {
     }
 
     /// Parses the `for` statement.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_for(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -457,6 +454,7 @@ impl Parser {
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_for(toks, cfg, st, f)] pdone(p_for(toks, cfg, st, f)) ==> p_for(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 1,
     {
         let ghost e1 = s_eat(toks, st, Tok::For);
         match self.eat(TokenType::For, Ghost(toks), Ghost(cfg), Ghost(st)) {
@@ -584,7 +582,6 @@ impl Parser {
     }
 
     /// Parses the keyword `if` or `while` and the `( relational_expression )` after it.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_cond(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -633,7 +630,6 @@ impl Parser {
     }
 
     /// Parses the `if` statement.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_if(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -641,6 +637,7 @@ impl Parser {
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_if(toks, cfg, st, f)] pdone(p_if(toks, cfg, st, f)) ==> p_if(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 2,
     {
         let (res, Ghost(c)) = self.parse_cond(Ghost(toks), Ghost(cfg), Ghost(st));
         let cond = match res {
@@ -682,7 +679,6 @@ impl Parser {
     }
 
     /// Parses the `while` statement.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_while(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -690,6 +686,7 @@ impl Parser {
         ensures
             r_sres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_while(toks, cfg, st, f)] pdone(p_while(toks, cfg, st, f)) ==> p_while(toks, cfg, st, f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 2,
     {
         let (res, Ghost(c)) = self.parse_cond(Ghost(toks), Ghost(cfg), Ghost(st));
         let cond = match res {
@@ -731,7 +728,6 @@ impl Parser {
     }
 
     /// Parses `return`, `return (e)`, or the GNU extension `return e`.
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_return(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<usize, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),

@@ -10,7 +10,7 @@ verus! {
 /// `Parser::parse_input_item`: `flag` tells whether there is an item.
 spec fn r_ires(r: Result<Option<usize>, BcError>, q: Parser, toks: Seq<SToken>, cfg: PCfg, s0: PState, p: PR) -> bool {
     match r {
-        Ok(o) => p.ok && r_pc(q, toks, cfg, p.st) && extends(s0.nodes.s, p.st.nodes.s) && p.st.cur >= s0.cur
+        Ok(o) => p.ok && r_pc(q, toks, cfg, p.st) && extends(s0.nodes.s, p.st.nodes.s) && p.st.cur > s0.cur
             && p.st.nodes.s.len() - s0.nodes.s.len() <= 2 * (p.st.cur - s0.cur) && p.st.depth == s0.depth
             && match o {
                 Some(x) => p.flag && x == p.node && x < p.st.nodes.s.len(),
@@ -245,7 +245,6 @@ proof fn lemma_prog_next(toks: Seq<SToken>, cfg: PCfg, st: PState, cur: PState, 
 
 impl Parser {
     /// Parses the program fully, returning Err on lexical/syntax error or `"quit"`.
-    #[verifier::exec_allows_no_decreases_clause]
     #[allow(clippy::single_match, reason = "the other arm only updates ghost state, so it is empty outside Verus")]
     pub(super) fn parse_program_ref(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<Vec<usize>, BcError>, Ghost<GResult>))
         requires
@@ -269,6 +268,7 @@ impl Parser {
                 cur.nodes.s.len() <= 2 * cur.cur,
                 stmts@ == acc,
                 prog_chain(toks, cfg, st, cur, acc),
+            decreases toks.len() - cur.cur,
         {
             let ghost (c, a0) = (cur, acc);
             if matches!(self.current_token.token_type, TokenType::Eof) {
@@ -327,7 +327,6 @@ impl Parser {
 
     /// Parses a single top-level item (statement block or function definition).
     #[verifier::rlimit(60)]
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_input_item(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<Option<usize>, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -405,7 +404,6 @@ impl Parser {
 
     /// Parses a list of statements separated by semicolons.
     #[verifier::rlimit(20)]
-    #[verifier::exec_allows_no_decreases_clause]
     fn parse_semicolon_list(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<Vec<usize>, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
@@ -427,6 +425,7 @@ impl Parser {
                 st.nodes.s.len() <= 2 * st.cur,
                 stmts@ == acc,
                 semi_chain(toks, cfg, st, cur, acc),
+            decreases toks.len() - cur.cur,
         {
             let ghost (c, a0) = (cur, acc);
             let k = self.current_token.token_type;
@@ -515,13 +514,13 @@ impl Parser {
     }
 
     /// Parses a list of statements within a block (with newline and semicolon separations).
-    #[verifier::exec_allows_no_decreases_clause]
     pub(super) fn parse_statement_list(&mut self, Ghost(toks): Ghost<GToks>, Ghost(cfg): Ghost<GCfg>, Ghost(st): Ghost<GState>) -> (r: (Result<Vec<usize>, BcError>, Ghost<GResult>))
         requires
             r_p(*old(self), toks, cfg, st),
         ensures
             r_lres(r.0, *final(self), toks, cfg, st, r.1@),
             forall|f: u64| #![trigger p_statement_list(toks, cfg, st, seq![], f)] pdone(p_statement_list(toks, cfg, st, seq![], f)) ==> p_statement_list(toks, cfg, st, seq![], f) == r.1@,
+        decreases 16 * (toks.len() - st.cur) + 10,
     {
         let mut stmts: Vec<usize> = Vec::new();
         let ghost mut cur = st;
@@ -537,6 +536,7 @@ impl Parser {
                 st.nodes.s.len() <= 2 * st.cur,
                 stmts@ == acc,
                 sl_chain(toks, cfg, st, cur, acc),
+            decreases toks.len() - cur.cur,
         {
             let ghost (c, a0) = (cur, acc);
             let (res, Ghost(sk)) = self.skip_newlines(Ghost(toks), Ghost(cfg), Ghost(c));
