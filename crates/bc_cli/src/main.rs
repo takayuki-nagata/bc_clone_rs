@@ -268,9 +268,15 @@ where
         let bytes = arg.as_encoded_bytes();
         let kind = verified_cli_classify_arg(bytes, options_ended);
         if kind == CLI_ARG_OPT_CLUSTER {
+            // A letter takes at least one byte, so the cluster has fewer letters than the
+            // argument has bytes. Bounding the rounds by that keeps the loop finite whatever
+            // `pos` does (a wrong step would otherwise push letters until memory ran out).
             let mut pos = 1;
-            let mut len = verified_cli_option_letter_len(bytes, pos);
-            while len > 0 {
+            for _ in 1..bytes.len() {
+                let len = verified_cli_option_letter_len(bytes, pos);
+                if len == 0 {
+                    break;
+                }
                 let letter = &bytes[pos..pos + len];
                 kinds.push(match letter {
                     [c] => verified_cli_classify_option_char(u32::from(*c)),
@@ -278,7 +284,6 @@ where
                 });
                 sources.push(ArgSource::Letter(letter));
                 pos += len;
-                len = verified_cli_option_letter_len(bytes, pos);
             }
         } else {
             if kind == CLI_ARG_END_OF_OPTIONS {
