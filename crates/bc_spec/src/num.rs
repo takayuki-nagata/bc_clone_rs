@@ -311,7 +311,27 @@ pub proof fn lemma_sub_mag(a: Seq<u8>, b: Seq<u8>, borrow: u8)
         assert(rest.1 * pow10(max_len(a, b)) == 10 * (rest.1 * pow10(max_len(ra, rb))))
             by (nonlinear_arith)
             requires pow10(max_len(a, b)) == 10 * pow10(max_len(ra, rb));
+        assert(sub_mag(a, b, borrow) == (r, rest.1));
+        lemma_sub_digit(mag_val(a), mag_val(b), mag_val(ra), mag_val(rb), mag_val(r), mag_val(rest.0),
+            x as int, y as int, borrow as int, nb as int, dig as int, rest.1 as int,
+            pow10(max_len(a, b)), pow10(max_len(ra, rb)));
     }
+}
+
+/// The arithmetic of one digit of `sub_mag`, apart from the recursive definitions, so that the
+/// solver need not find it among them.
+proof fn lemma_sub_digit(ma: int, mb: int, mra: int, mrb: int, mr: int, mrest: int, x: int, y: int,
+    borrow: int, nb: int, dig: int, c: int, p: int, pr: int)
+    requires
+        ma == x + 10 * mra,
+        mb == y + 10 * mrb,
+        dig == x - y - borrow + 10 * nb,
+        mr == dig + 10 * mrest,
+        mrest - c * pr == mra - mrb - nb,
+        c * p == 10 * (c * pr),
+    ensures
+        mr - c * p == ma - mb - borrow,
+{
 }
 
 pub proof fn lemma_mag_bounds(a: Seq<u8>)

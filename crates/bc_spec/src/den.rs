@@ -407,7 +407,16 @@ pub proof fn lemma_step_unary(nodes: Seq<Node>, n: usize, which: u8, e: usize, s
 {
     let f = lemma_ev_node_fuel(nodes, n, st);
     assert(f >= 2);
-    assert(ev_node(nodes, n, st, f) == ev_unary(nodes, which, e, st, (f - 1) as u64));
+    // One constructor at a time, so that `ev_node` unfolds to a single arm.
+    if which == 0 {
+        assert(ev_node(nodes, n, st, f) == ev_unary(nodes, 0u8, e, st, (f - 1) as u64));
+    } else if which == 1 {
+        assert(ev_node(nodes, n, st, f) == ev_unary(nodes, 1u8, e, st, (f - 1) as u64));
+    } else if which == 2 {
+        assert(ev_node(nodes, n, st, f) == ev_unary(nodes, 2u8, e, st, (f - 1) as u64));
+    } else {
+        assert(ev_node(nodes, n, st, f) == ev_unary(nodes, 3u8, e, st, (f - 1) as u64));
+    }
     assert(done(ev(nodes, e, st, (f - 2) as u64)));
     lemma_bs_ev(nodes, e, st, (f - 2) as u64);
 }
